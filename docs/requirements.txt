@@ -9,7 +9,4 @@ scipy
 astropy
 IPython
 matplotlib
-pyarrow
-fastparquet
-requests
 ChiantiPy

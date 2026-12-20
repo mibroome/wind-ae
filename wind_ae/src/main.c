@@ -49,6 +49,15 @@ int main(void){
   /* solve from the base to the sonic point using a relaxation code */
   relax(&equationvars);
 
+  /* save the relaxation solution first, so that if the outward integration
+     fails (nrerror exits) the converged relaxation solution is still saved */
+  if (parameters.integrate_outward) {
+    int integrate_outward = parameters.integrate_outward;
+    parameters.integrate_outward = 0;
+    save_solution(&equationvars);
+    parameters.integrate_outward = integrate_outward;
+  }
+
   /* integrate system of odes outside relaxation domain */
   integrate_ode(&equationvars);
 

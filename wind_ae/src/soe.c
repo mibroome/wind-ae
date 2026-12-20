@@ -73,6 +73,14 @@ static double ar_cache_lo[NSPECIES_MAX];
 static int lc_CI   = -1, lc_CII  = -1, lc_OI   = -1, lc_OII  = -1;
 static int lc_FeI  = -1, lc_MgI  = -1, lc_CaI  = -1, lc_NeII = -1;
 
+/* Same lines, but triggered by the CHILD species itself when it is present as *
+ * a root (chain_parent < 0) -- i.e. the user tracked only the ionized state   *
+ * (e.g. MgII with no MgI) instead of the neutral/parent state.  Only set when *
+ * there is no chain parent, so a genuine parent->child pair (e.g. MgI+MgII    *
+ * both tracked) still runs through the lc_MgI-style branch above and is not   *
+ * double-counted here.                                                        */
+static int lc_FeII = -1, lc_MgII = -1, lc_CaII = -1, lc_NeIII = -1;
+
 /*============================================================================*
  * Chain ionization helpers                                                   *
  *                                                                            *
@@ -681,6 +689,11 @@ void get_dTdr(double *dTdr, const I_EQNVARS *vars, double drhodr, double *dYsdr,
       }
     }
   }
+  /* Only the ionization part of mu enters dT/dr. The erfc molecular-to-atomic transition
+   * in mu is a prescription, not a model of dissociation (no dissociation energy or change
+   * in degrees of freedom), so its ds/dr is deliberately left out (see H5 in the bug review:
+   * including it forces T to change across the very narrow transition, which makes the
+   * equations stiff and shrinks the convergence radius of run_wind). */
   dmudr = -pow(mu, 2)*dgdr;
 
   get_gamma(&gamma);
@@ -1022,6 +1035,20 @@ void get_spQ(double *spQ, const I_EQNVARS *vars,double k,int printout) {
         }
     }
 
+    /* FeII line cooling (FeII tracked as the sole/root form of Fe -- no FeI).
+     * Here FeII IS the reference state, so its own density is n0 = Ys*n_tot,
+     * not the (1-Ys) "ionized" fraction used in the FeI-triggered branch above. */
+    if (lc_FeII >= 0) {
+        sp = lc_FeII;
+        n0overrho = vars->Ys[sp] * get_eff_ntot_over_rho(sp, vars->Ys);
+        for (line=0; line<3; line++) {
+            spQ_linecool = n0overrho*ne * FeII[line][1]*exp(-FeII[line][2]/(vars->T*T0))
+                           / (ne*(1+FeII[line][3]/ne));
+            spQ_linecool *= (parameters.Rp/pow(CS0, 3));
+            *spQ += spQ_linecool;
+        }
+    }
+
     /* MgII line cooling */
     if (lc_MgI >= 0) {
         sp = lc_MgI;
@@ -1029,6 +1056,38 @@ void get_spQ(double *spQ, const I_EQNVARS *vars,double k,int printout) {
         for (line=0; line<1; line++) {
             spQ_linecool = nIONjoverrho*ne * MgII[line][1]*exp(-MgII[line][2]/(vars->T*T0))
                            / (ne*(1+MgII[line][3]/ne));
+              // if (printout==0){
+              //   FILE *fp = fopen("outputs/ion_rates.txt", "a"); // Open for appending
+              //   if (fp == NULL) {
+              //       perror("Failed to open ion_rates.txt");
+              //       exit(1);
+              //   }
+              //   fprintf(fp, "%.0f,%.5e\n",k,nIONjoverrho*ne * MgII[line][1]*exp(-MgII[line][2]/(vars->T*T0)) / (ne*(1+MgII[line][3]/ne))*RHO0*vars->rho);
+              //   fclose(fp);
+              // }
+            spQ_linecool *= (parameters.Rp/pow(CS0, 3));
+            *spQ += spQ_linecool;
+        }
+    }
+
+    /* MgII line cooling (MgII tracked as the sole/root form of Mg -- no MgI).
+     * Here MgII IS the reference state, so its own density is n0 = Ys*n_tot,
+     * not the (1-Ys) "ionized" fraction used in the MgI-triggered branch above. */
+    if (lc_MgII >= 0) {
+        sp = lc_MgII;
+        n0overrho = vars->Ys[sp] * get_eff_ntot_over_rho(sp, vars->Ys);
+        for (line=0; line<1; line++) {
+            spQ_linecool = n0overrho*ne * MgII[line][1]*exp(-MgII[line][2]/(vars->T*T0))
+                           / (ne*(1+MgII[line][3]/ne));
+            // if (printout==0){
+            //   FILE *fp = fopen("outputs/ion_rates.txt", "a"); // Open for appending
+            //   if (fp == NULL) {
+            //       perror("Failed to open ion_rates.txt");
+            //       exit(1);
+            //   }
+            //   fprintf(fp, "%.0f,%.5e\n",k,n0overrho*ne * MgII[line][1]*exp(-MgII[line][2]/(vars->T*T0))/ (ne*(1+MgII[line][3]/ne))*RHO0*vars->rho);
+            //   fclose(fp);
+            // }          
             spQ_linecool *= (parameters.Rp/pow(CS0, 3));
             *spQ += spQ_linecool;
         }
@@ -1046,6 +1105,20 @@ void get_spQ(double *spQ, const I_EQNVARS *vars,double k,int printout) {
         }
     }
 
+    /* CaII line cooling (CaII tracked as the sole/root form of Ca -- no CaI).
+     * Here CaII IS the reference state, so its own density is n0 = Ys*n_tot,
+     * not the (1-Ys) "ionized" fraction used in the CaI-triggered branch above. */
+    if (lc_CaII >= 0) {
+        sp = lc_CaII;
+        n0overrho = vars->Ys[sp] * get_eff_ntot_over_rho(sp, vars->Ys);
+        for (line=0; line<4; line++) {
+            spQ_linecool = n0overrho*ne * CaII[line][1]*exp(-CaII[line][2]/(vars->T*T0))
+                           / (ne*(1+CaII[line][3]/ne));
+            spQ_linecool *= (parameters.Rp/pow(CS0, 3));
+            *spQ += spQ_linecool;
+        }
+    }
+
     /* NeIII line cooling */
     if (lc_NeII >= 0) {
         sp = lc_NeII;
@@ -1057,8 +1130,32 @@ void get_spQ(double *spQ, const I_EQNVARS *vars,double k,int printout) {
             *spQ += spQ_linecool;
         }
     }
+
+    /* NeIII line cooling (NeIII tracked as the sole/root form of Ne -- no NeII).
+     * Here NeIII IS the reference state, so its own density is n0 = Ys*n_tot,
+     * not the (1-Ys) "ionized" fraction used in the NeII-triggered branch above. */
+    if (lc_NeIII >= 0) {
+        sp = lc_NeIII;
+        n0overrho = vars->Ys[sp] * get_eff_ntot_over_rho(sp, vars->Ys);
+        for (line=0; line<3; line++) {
+            spQ_linecool = n0overrho*ne * NeIII[line][1]*exp(-NeIII[line][2]/(vars->T*T0))
+                           / (ne*(1+NeIII[line][3]/ne));
+            spQ_linecool *= (parameters.Rp/pow(CS0, 3));
+            *spQ += spQ_linecool;
+        }
+    }
   }
-  /* Collisions with neutral H are relevant when e- density low => CI and OI line cooling matter */
+  /* Recombination cooling - 
+  We opt for case A, the optically thin approximation (the "on-the-spot" statement in Broome et al. (2025) is incorrect, as that would be case B).
+  As in Murray-Clay et al. (2009) case A will overestimate cooling, assuming that 100% of the photons escape; however, we take it to be a decent
+  estimate of the behavior in the optically thin wind.
+
+  For metals, we take into account fact that the average energy of a recombining photon is < 3/2kT, because low energy electrons are
+  preferentially recombined as the recombination cross section is larger for low energy photons (Draine, 2011).
+  Metal recombination coefficients are from CLOUDY rrfit algorithm and include only radiative, not diaelectronic recombination.
+  The impact of diaelectronic recombination has not yet been evaluated (MIB 12/2027) 
+  
+  Collisions with neutral H are relevant when e- density low => CI and OI line cooling matter */
 
     /* Recombination cooling: chain-aware.
      * For a parent species p with a child c (e.g. CI->CII):
@@ -1077,16 +1174,6 @@ void get_spQ(double *spQ, const I_EQNVARS *vars,double k,int printout) {
     get_alpharec(alpharec_lower_ion_state,vars,0);
 
     spQ_reccool = 0.0;
-    // /*OLD METHOD: Using H type B recombination for all species*/
-    //   for (j=0; j<NSPECIES; j++){
-    //   nIONoverrho  += (1.-vars->Ys[j])*parameters.HX[j]/(parameters.atomic_mass[j]); 
-    //   //TOTAL number density of ionized species
-    // }
-    // nIONoverrho = 0.0; // Reset for next use
-    // //RECCOOL_COEFF has a factor of 1/T0^0.11 rolled in
-    // spQ_reccool  = -RECCOOL_COEFF*pow(vars->T, 0.11)*(nIONoverrho)*ne; //changed 5/4/2023 to be negative
-    // spQ_reccool *= (parameters.Rp/pow(CS0, 3));
-    // *spQ += spQ_reccool;
     /*New method*/
     for (j=0; j<NSPECIES; j++){
         int parent_j = parameters.chain_parent[j];
@@ -1096,19 +1183,20 @@ void get_spQ(double *spQ, const I_EQNVARS *vars,double k,int printout) {
         n0overrho   =      vars->Ys[j]  * eff_ntot_over_rho;
 
         if (parameters.Z[j] == 1){
-          /* Case B recombination for HII — no chain link for hydrogen */
+          /* Case A recombination cooling for HII (Black 1981; MC09 eq. A2) -- no chain link for hydrogen.
+           * Case A throughout (as in the CLOUDY/Verner rates in get_alpharec): all recombination photons escape. */
           spQ_reccool += -2.85e-27 * ne * nIONoverrho * sqrt(T0 * vars->T) * (5.914 - 0.5 * log(T0 * vars->T) + 0.01184 * pow(T0 * vars->T, 1.0 / 3.0));
         }
         else if (parameters.Z[j] != parameters.N_e[j]){
           /* Species whose lowest tracked state is already ionized (e.g. CII in
            * a chain where CI is also present): cool from the lower (neutral) state
            * of this slot back to the parent's ionized pool. */
-          spQ_reccool += - alpharec_lower_ion_state[j] * n0overrho * ne * (1.5 * K * T0 * vars->T); 
+          spQ_reccool += - alpharec_lower_ion_state[j] * n0overrho * ne * (1 * K * T0 * vars->T); 
         }
         else{
           /* Species whose lowest tracked state is neutral (e.g. CI, HeI, OI):
            * cool from the ionized pool. */
-          spQ_reccool += - alpharec_higher_ion_state[j] * nIONoverrho * ne * (1.5 * K * T0 * vars->T); 
+          spQ_reccool += - alpharec_higher_ion_state[j] * nIONoverrho * ne * (1 * K * T0 * vars->T); 
         }
         (void)parent_j; /* available for future per-chain adjustments */
     }
@@ -1267,6 +1355,7 @@ void init_soe(void) {
 
     /* --- line-cooling species indices --- */
     lc_CI = lc_CII = lc_OI = lc_OII = lc_FeI = lc_MgI = lc_CaI = lc_NeII = -1;
+    lc_FeII = lc_MgII = lc_CaII = lc_NeIII = -1;
     for (j = 0; j < NSPECIES; j++) {
         if      (strcmp(parameters.species[j], "CI"  ) == 0) lc_CI   = j;
         else if (strcmp(parameters.species[j], "CII" ) == 0) lc_CII  = j;
@@ -1276,6 +1365,13 @@ void init_soe(void) {
         else if (strcmp(parameters.species[j], "MgI" ) == 0) lc_MgI  = j;
         else if (strcmp(parameters.species[j], "CaI" ) == 0) lc_CaI  = j;
         else if (strcmp(parameters.species[j], "NeII") == 0) lc_NeII = j;
+        /* Ionized state present as the sole/root form of its element (no      *
+         * lighter neutral state tracked alongside it) -- e.g. a species list  *
+         * containing MgII but not MgI.                                        */
+        else if (strcmp(parameters.species[j], "FeII" ) == 0 && parameters.chain_parent[j] < 0) lc_FeII  = j;
+        else if (strcmp(parameters.species[j], "MgII" ) == 0 && parameters.chain_parent[j] < 0) lc_MgII  = j;
+        else if (strcmp(parameters.species[j], "CaII" ) == 0 && parameters.chain_parent[j] < 0) lc_CaII  = j;
+        else if (strcmp(parameters.species[j], "NeIII") == 0 && parameters.chain_parent[j] < 0) lc_NeIII = j;
     }
 
     printf("  Done.\n");
@@ -1529,7 +1625,7 @@ static double spcrit_eqn(int k, double *x, double **y, double (*ymod)[2], int sp
     qinv = parameters.Mstar/parameters.Mp;
 //     grav_term += (qinv/(norm_semimajor-r) + (qinv+1)/(2*pow(norm_semimajor,3.))*term) *parameters.tidalforce;
     grav_term += (qinv*r*
-                  (-(norm_semimajor-r+r/qinv)/pow(norm_semimajor, 3.)
+                  (-(norm_semimajor-r-r/qinv)/pow(norm_semimajor, 3.)
                    +1./SQR(norm_semimajor-r)))*parameters.tidalforce;
 //   }
   /* Scale gravitational term */

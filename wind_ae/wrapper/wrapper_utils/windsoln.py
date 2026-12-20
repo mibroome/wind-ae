@@ -9,6 +9,7 @@ import re
 import numpy as np
 import pandas as pd
 from scipy import integrate, interpolate, optimize
+from wind_ae.wrapper.wrapper_utils import metals
 import wind_ae.McAstro.atoms.atomic_species as McAtom
 import math
 import importlib.resources as pkg_resources
@@ -16,6 +17,12 @@ from wind_ae.wrapper.wrapper_utils.metals import metal_class
 
 from . import constants as const
 from scipy.special import exp1
+import warnings
+
+class EnergyBalanceWarning(UserWarning):
+    """The post-facto heating and cooling rates do not sum to zero (see windsoln.energy_balance)."""
+    pass
+
 
 class wind_solution:
     """
@@ -336,8 +343,8 @@ class wind_solution:
         self.rmin_index = len(self.soln[self.soln_norm["r"] < self.Rmin])
         # set critical values
         self.R_sp = (
-            1.0 + self.soln_norm["z"][0]
-        )  # sonic point radius, critical point BC in Parker Wind
+            self.Rmin + self.soln_norm["z"][0]
+        )  # sonic point radius, critical point BC in Parker Wind (r = Rmin + q*z, q=1 at sonic point)
 
         #Bolometrically driven wind (Core-powered Mass Loss) sonic point for comparison
         F_opt = self.Lstar/(4*np.pi*self.semimajor**2)
@@ -348,7 +355,7 @@ class wind_solution:
         if print_warnings:
             if self.R_sp >= self.R_bolo:
                 print(f"Wind may be core-powered mass loss, not photoevap.",
-                      f"\nXUV driven wind sonic point ({self.R_sp:.2f} Rp) < Bolometric (T_skin) driven wind sonic point ({self.R_bolo:.2f} Rp).")
+                      f"\nXUV driven wind sonic point ({self.R_sp:.2f} Rp) outside of bolometric (T_skin) driven wind sonic point ({self.R_bolo:.2f} Rp).")
 
         self.R_hill = (self.semimajor / self.Rp) * (self.Mp / (3.0 * self.Mstar)) ** (
             1.0 / 3.0
@@ -459,6 +466,91 @@ class wind_solution:
                 return c
         return -1
 
+    def energy_terms(self):
+        """Post-facto heating and cooling rates (erg/s/cm^3) that enter the energy
+        equation solved in get_spQ()/get_dTdr() (soe.c), switched on and off by the
+        same flags. Together with cool_PdV and heat_advect they should sum to zero.
+
+        IF YOU ADD A HEATING OR COOLING TERM TO THE C CODE, ADD ITS POST-FACTO
+        COLUMN IN add_user_vars() AND HERE, or energy_balance() will warn.
+
+        Returns:
+            dict: {column name: array}
+        """
+        s = self.soln
+        terms = {'heat_ion': s['heat_ion'], 'cool_PdV': s['cool_PdV'],
+                 'heat_advect': s['heat_advect'],
+                 'boloheat': s['boloheat'], 'bolocool': s['bolocool']} #bolo already scaled by bolo_heat_cool
+        if self.linecool:
+            terms['cool_lyman'] = s['cool_lyman']
+            for c in s.columns: #metal lines, e.g. cool_OII_3727A
+                if c.startswith('cool_') and c.endswith('A') and c[5].isupper():
+                    terms[c] = s[c]
+        if self.recombo_cool:
+            terms['cool_rec'] = s['cool_rec']
+        if self.free_free_cool:
+            terms['cool_free'] = s['cool_free']
+        if self.conduction:
+            terms['cool_cond'] = s['cool_cond']
+        return {k: np.asarray(v, dtype=float) for k, v in terms.items()}
+
+    def energy_balance(self, tol=1e-2, warn=True):
+        """Checks that the post-facto energy terms sum to zero.
+
+        The residual is |sum of terms| / sum of |terms| at each radius. Two regions are
+        excluded: the molecular-to-atomic erfc transition (1e-6 < smoothing_erf < 1-1e-6),
+        where the residual is the ds/dr part of dmu/dr that the C energy equation
+        deliberately leaves out (see get_dTdr in soe.c), and the first 3 and outermost 1% of
+        points (one-sided np.gradient). Elsewhere a converged solution balances to ~1e-3 or
+        better. A large residual near the base usually means a species is ionized at the base
+        but Ys_rmin is fixed at 1 (see wind_simulation.converge_Ys_rmin()).
+
+        Args:
+            tol (float): Warn if the maximum residual outside the excluded regions exceeds tol.
+            warn (bool): Raise an EnergyBalanceWarning if the check fails.
+        Returns:
+            (residual array, boolean mask of the points checked, max residual over the mask)
+        """
+        terms = self.energy_terms()
+        total = np.sum(list(terms.values()), axis=0)
+        scale = np.sum([np.abs(v) for v in terms.values()], axis=0)
+        residual = np.abs(total) / np.where(scale > 0, scale, np.inf)
+        se = np.asarray(self.smoothing_erf, dtype=float)
+        mask = ~((se > 1e-6) & (se < 1 - 1e-6))
+        mask[:3] = False
+        mask[-max(1, len(mask)//100):] = False
+        worst = residual[mask].max() if mask.any() else 0.0
+        if warn and worst > tol:
+            r = self.soln['r'].to_numpy()/self.Rp
+            warnings.warn(
+                f"Post-facto heating and cooling rates do not sum to zero: max |sum|/sum|terms| = "
+                f"{worst:.2g} at r = {r[mask][np.argmax(residual[mask])]:.3f} Rp (tol {tol:g}). Either "
+                "(a) a heating/cooling term in the C code (get_spQ, soe.c) is missing from the "
+                "post-facto calculation (windsoln.add_user_vars and windsoln.energy_terms), or "
+                "(b) this solution was not converged with the current physics (re-run run_wind()), or "
+                "(c) a species is ionized at the base while its Ys_rmin is fixed (sim.converge_Ys_rmin()). "
+                f"Terms included: {list(terms)}",
+                EnergyBalanceWarning, stacklevel=2)
+        return residual, mask, worst
+
+    def check_neutral_fractions(self, warn=True):
+        """Warns if any neutral fraction Ys is negative. The usual cause is a species that is
+        ionized at the base while Ys_rmin is fixed at 1, which produces a point-to-point
+        oscillation in Ys near the base (fix: sim.converge_Ys_rmin()).
+
+        Returns:
+            list: species with negative Ys anywhere
+        """
+        bad = [sp for sp in self.species_list_unspaced if (self.soln['Ys_'+sp] < 0).any()]
+        if warn and bad:
+            r = self.soln['r'].to_numpy()/self.Rp
+            where = ", ".join(f"{sp} (min {self.soln['Ys_'+sp].min():.3g} at r = "
+                              f"{r[self.soln['Ys_'+sp].to_numpy().argmin()]:.4f} Rp)" for sp in bad)
+            warnings.warn(f"Negative neutral fraction: {where}. If this is next to the base, the species "
+                          "is ionized there but Ys_rmin is fixed; run sim.converge_Ys_rmin().",
+                          EnergyBalanceWarning, stacklevel=2)
+        return bad
+
     def _get_eff_ntot_over_rho(self, j, Ys):
         """Effective sub-pool total number density divided by rho for species j.
 
@@ -528,14 +620,15 @@ class wind_solution:
             self.semimajor_normed = self.semimajor / self.Rp
             self.R_hill = self.semimajor_normed * (self.Mp / (3.0 * self.Mstar)) ** (1/3)
             self.v_esc = np.sqrt(2 * const.G * self.Mp / self.Rp)
+            self.g = const.G * self.Mp / self.Rp**2
             # Calculate sim_spectrum totals/means
-            self.Phi0 = self.Ftot * self.sim_spectrum["wPhi"].sum()
-            self.F0 = (
-                self.Ftot * (self.sim_spectrum["E"] * self.sim_spectrum["wPhi"]).sum()
-            )
-            self.E0 = self.F0 / self.Phi0
-            self.wl0 = const.hc / self.E0
-            self.nu0 = const.c / self.wl0
+            # self.Phi0 = self.Ftot * self.sim_spectrum["wPhi"].sum()
+            # self.F_absorbed = (
+            #     self.F_wl[]
+            # )
+            # self.E0 = self.F0 / self.Phi0
+            # self.wl0 = const.hc / self.E0
+            # self.nu0 = const.c / self.wl0
 
         # number densities
         n_tot = np.zeros_like(rho)
@@ -640,7 +733,6 @@ class wind_solution:
         #Optical depth matrix as a function of wavelength and radius
         taus = np.dot(Ncol_arr, sigmas.T)
         self.taus = taus
-        # f_denom = np.dot(np.hstack)
         #Phi is the photon flux, wPhi has with implicit factor of 1/Ftot
         wPhi_matrix = np.tile(self.sim_spectrum["wPhi"], (len(taus), 1))
         Phi = self.Ftot * np.multiply(wPhi_matrix, np.exp(-taus)) 
@@ -661,8 +753,6 @@ class wind_solution:
         # frac_in_ion_He_matrix = (np.tile(frac_in_ion_He, (len(self.E_wl), 1))).T
         frac_in_excite_H_matrix = (np.tile(frac_in_excite_H, (len(self.E_wl), 1))).T
         frac_in_ion_tot_matrix = (np.tile(frac_in_ion_tot, (len(self.E_wl), 1))).T
-        n0_array = np.column_stack([self.soln['n_'+species] for species in self.species])
-        f_denom = np.dot(n0_array, sigmas.T)  
 
 
         E_matrix = np.tile(self.E_wl, (len(background_ioniz_frac), 1)) #Photon's energy in ergs
@@ -670,38 +760,37 @@ class wind_solution:
             #Initializing matrices of dimension (len(E_wl),len(r)). Looping over species
             n0_matrix = np.tile(self.soln['n_'+species], (self.npts, 1)).T #Column density as a function of radius
             sig_matrix = np.tile(sigmas.iloc[:, s], (len(background_ioniz_frac), 1)) #Cross section as a function of photon energy (wavelength)
-            # if f_denom != 0:  
-            f_denom[f_denom==0] = np.inf        
-            f = np.nan_to_num(sig_matrix * n0_matrix / f_denom)  # frac of incident photon flux that will interact with species s
-            # else:
-            #     f = 0
-            # print(f)
-            
+            # n0*sigma*Phi already is the share of absorbed photons taken by species s (Osterbrock 2.4),
+            # so no additional opacity fraction is applied (matches glq_rates.c).
+
             #E0 = (E - ionization potential of species s) in ergs
             E0_matrix = E_matrix - self.ion_pot[s]
             #number density of neutrals of species s matrix
             n0 = (np.tile(self.soln['n_'+species], (len(self.E_wl), 1))).T
 
-            frac_in_heat_matrix[E0_matrix < 6.408707e-11] = 1 # all energy into heat where E_0 too low for secondary ionizations (40eV)
-            # frac_in_ion_He_matrix[E0_matrix < 6.408707e-11] = 0 
-            frac_in_excite_H_matrix[E0_matrix < 6.408707e-11] = 0 
-            frac_in_ion_tot_matrix[E0_matrix < 6.408707e-11] = 0 
+            # per-species copies, so the 40 eV masks of one species are not inherited by the next
+            frac_in_heat_s = frac_in_heat_matrix.copy()
+            frac_in_ion_tot_s = frac_in_ion_tot_matrix.copy()
+            frac_in_heat_s[E0_matrix < 6.408707e-11] = 1 # all energy into heat where E_0 too low for secondary ionizations (40eV)
+            frac_in_ion_tot_s[E0_matrix < 6.408707e-11] = 0 
             #Computing fraction of E0 that goes into ionization that goes into each ionizing each species
-            rate_coeff_spline = self._rate_coeff_interpolater(species)
-            R_j_matrix = rate_coeff_spline(E0_matrix)
-            R_tot_matrix = np.zeros_like(R_j_matrix)
+            # f_ion,m = n0_m R_m(E0_s) / sum_ss n0_ss R_ss(E0_s): sum over TARGETS ss for this source s
+            R_m_matrices = []
+            R_tot_matrix = np.zeros_like(E0_matrix)
             for ss,species_ss in enumerate(self.species):
                 n0_ss = (np.tile(self.soln['n_'+species_ss], (len(self.E_wl), 1))).T
-                R_tot_matrix += (self._rate_coeff_interpolater(species_ss))(E0_matrix)*n0_ss
-            frac_in_ion_s_matrix = R_j_matrix*n0 / R_tot_matrix
+                R_m_matrices.append((self._rate_coeff_interpolater(species_ss))(E0_matrix)*n0_ss)
+                R_tot_matrix += R_m_matrices[-1]
+            R_tot_matrix[R_tot_matrix == 0] = np.inf
 
             #Populating primary and secondary ionization rate matrices [len(r),len(s)]
-            primary_ion_s = sig_matrix * f * Phi * n0
+            primary_ion_s = sig_matrix * Phi * n0
             primary_ion_rate[:,s] = np.sum(primary_ion_s, axis=1) #summing over E
             #Only add secondary ionization if E_0 is above 40 eV
             E0_s_matrix = E0_matrix
             for m, species_m in enumerate(self.species):
-                eta_m = frac_in_ion_tot_matrix*frac_in_ion_s_matrix * E0_s_matrix / self.ion_pot[m]
+                frac_in_ion_m_matrix = R_m_matrices[m] / R_tot_matrix
+                eta_m = frac_in_ion_tot_s*frac_in_ion_m_matrix * E0_s_matrix / self.ion_pot[m]
                 # if species_m == "HI":
                 #     eta_m = frac_in_ion_H_matrix * E0_s_matrix / self.ion_pot[m] #m=HI
                 # if species_m == "HeI":
@@ -709,9 +798,9 @@ class wind_solution:
                 secondary_ion_rate[:,m] += np.sum(primary_ion_s * eta_m, axis=1) #0 where E_0 < 40 eV
 
             #Heating rate
-            heating_rate[:, s] = np.sum(frac_in_heat_matrix * E0_matrix * sig_matrix * f * Phi * n0, axis=1)
+            heating_rate[:, s] = np.sum(frac_in_heat_s * E0_matrix * sig_matrix * Phi * n0, axis=1)
             #Heating rate without secondary ionizations
-            heat_rate_no_2nd[:,s] = np.sum(E0_matrix * sig_matrix * f * Phi * n0, axis=1)
+            heat_rate_no_2nd[:,s] = np.sum(E0_matrix * sig_matrix * Phi * n0, axis=1)
             euv_ionization_rate[:, s] = np.sum(
                 sig_matrix * Phi, axis=1
             )  # optically thin ion rate of H. limiting to EUV is negligible, no fractionation into multiple species because optically thin
@@ -739,7 +828,7 @@ class wind_solution:
         total += total_heating
 
         #Total heating efficiency (frac of total photon energy that goes into heating)
-        self.eff_heat = sum(total_heating) / sum(total) 
+        # self.eff_heat = sum(total_heating) / sum(total) 
 
         if expedite is False:
             ion_header = ""
@@ -768,17 +857,26 @@ class wind_solution:
             # self.soln = self.soln.join(
             #     pd.DataFrame(ionization_eq, columns=ion_eq_header)
             # )
-            self.I_mean = 0
+            # self.I_mean = 0
             for s, sp in enumerate(self.species_list):
                 s_ion = f"ion_rate_{sp.replace(' ', '')}"
-                self.I_mean += self.ion_pot[s] * integrate.simpson(
-                    self.soln[s_ion].to_numpy(), r
-                )
+                # self.I_mean += self.ion_pot[s] * integrate.simpson(
+                #     self.soln[s_ion].to_numpy(), r
+                # )
             # Efficiency 1 based on F0 guess, we conserve either only Phi0 or F0
-            self.eff1 = 1.0 - self.I_mean / self.F0
-            self.I_mean /= self.Phi0
-            # Efficiency 2 represents the simulations total heating
-            self.eff2 = integrate.simpson(self.soln["heat_ion"].to_numpy(), r) / self.F0
+            # self.eff1 = 1.0 - self.I_mean / self.F0
+            # self.I_mean /= self.Phi0
+
+            # Efficiency of the the flux that is absorbed. Only flux that is absorbed in the simulation region counts
+            # This means all flux above the minimum ionization potential. 
+            # The highest energy photons sometimes "fall out of the bottom of the simulation" so we don't count them in the F_absorbed
+            E_max = 0
+            for i in range(len(self.E_wl)):
+                if self.calc_tau1_radius(self.E_wl[i]/const.eV)[1] > 0:
+                    E_max = self.E_wl[i]
+                    break
+            self.F_absorbed = sum(self.F_wl[(self.E_wl<E_max) & (self.E_wl>min(self.ion_pot))])
+            self.eff = integrate.simpson(self.soln["heat_ion"].to_numpy(), r) / self.F_absorbed
             
             # Knudsen number (collisionality) - Only computed for H
             ys_HI = "Ys_" + (self.species_list[0]).replace(" ", "")
@@ -874,41 +972,34 @@ class wind_solution:
             coeff_table = pd.read_csv(filepath, comment="#", delimiter=" ")
             # ne = n_e
             line_cool_cols = {}
-            def compute_line_cool(species):
-                species_spaced = McAtom.formatting_species_list([species])[0]
-                element_name = (species_spaced.split())[0]
-                lowest_state = (species_spaced.split())[1]
-                highest_state = McAtom.arabic_to_roman(
-                    McAtom.roman_to_arabic(lowest_state) + 1
-                )
-                lower_ion = element_name + lowest_state
-                higher_ion = element_name + highest_state
-                if lower_ion in coeff_table['Species'].values:
-                    ion_name = lower_ion
+            # Mirrors the lc_* blocks of get_spQ() in soe.c. A slot X emits the lines of its
+            # ionized state, X+1 (e.g., CI -> CII, CII -> CIII, OII -> OIII), with density
+            # (1-Ys[X])*n_tot,X. A root-only FeII/MgII/CaII/NeIII (no lower state tracked)
+            # emits its own lines with density Ys[X]*n_tot,X.
+            emitters = {'CI': 'CII', 'CII': 'CIII', 'OI': 'OII', 'OII': 'OIII',
+                        'FeI': 'FeII', 'MgI': 'MgII', 'CaI': 'CaII', 'NeII': 'NeIII'}
+            root_only = ['FeII', 'MgII', 'CaII', 'NeIII']
+            for j, sp in enumerate(self.species_list_unspaced):
+                eff_ntot = self._get_eff_ntot_over_rho(j, Ys) * rho
+                if sp in emitters:
+                    ion_name = emitters[sp]
+                    n_emit = (1.0 - Ys[sp]) * eff_ntot
+                elif sp in root_only and self.chain_parent[j] < 0:
+                    ion_name = sp
+                    n_emit = Ys[sp] * eff_ntot
                 else:
-                    ion_name = higher_ion
+                    continue
                 mask = (coeff_table['Species'] == ion_name)
-                line, A, T_line, nc = (
-                    coeff_table[mask]["Line"],
-                    coeff_table[mask]["A"],
-                    coeff_table[mask]["T_line"],
-                    coeff_table[mask]["n_c"],
-                )
-                nIONj = self.soln["n_"+ion_name]
-                for idx in range(len(A.T)):
-                    # print(ion_name)
+                line, A, T_line, nc = (coeff_table[mask]["Line"], coeff_table[mask]["A"],
+                                       coeff_table[mask]["T_line"], coeff_table[mask]["n_c"])
+                for idx in range(len(A)):
                     line_cool_cols[f'cool_{ion_name}_{line.iloc[idx]:.0f}A'] = (
-                        -nIONj
+                        -n_emit
                         * n_e
                         * A.iloc[idx]
                         * np.exp(-T_line.iloc[idx] / T)
                         / (n_e * (1 + nc.iloc[idx] / n_e))
                     )
-
-            for species in ['OI', 'OII', 'CI', 'CII', 'FeI', 'FeII', 'MgI', 'MgII', 'CaI', 'CaII', 'NeII', 'NeIII']:
-                if species in self.species_list_unspaced:
-                    # print(f"Computing line cooling for species: {species}")
-                    compute_line_cool(species)
                 
             _assign_soln_cols(line_cool_cols)
 
@@ -1010,6 +1101,15 @@ class wind_solution:
 
         cool_rec = np.zeros_like(rho)
         # Recombination cooling — mirrors the chain-aware get_spQ() in soe.c.
+        #   We opt for case A, the optically thin approximation (the "on-the-spot" statement in Broome et al. (2025) is incorrect, as that would be case B).
+        # As in Murray-Clay et al. (2009) case A will overestimate cooling, assuming that 100% of the photons escape; however, we take it to be a decent
+        # estimate of the behavior in the optically thin wind.
+
+        # For metals, we take into account fact that the average energy of a recombining photon is < 3/2kT, because low energy electrons are
+        # preferentially recombined as the recombination cross section is larger for low energy photons (Draine, 2011).
+        #   Metal recombination coefficients are from CLOUDY rrfit algorithm and include only radiative, not diaelectronic recombination.
+        #   The impact of diaelectronic recombination has not yet been evaluated (MIB 12/2027) 
+
         for s, species in enumerate(self.species_list):
             Z, Ne = McAtom.spectroscopy_to_atomic_notation(self.species_list_spaced[s])
             sp_j    = self.species_list_unspaced[s]
@@ -1021,20 +1121,20 @@ class wind_solution:
             n0   =        Ys[sp_j]  * eff_ntot_s   # neutral fraction of sub-pool
 
             if Z == 1:
-                # Case-B recombination cooling for HII (no chain for hydrogen)
+                # Case-A recombination cooling for HII (Black 1981; MC09 eq. A2), no chain for hydrogen
                 component = (-2.85e-27 * n_e * nION * np.sqrt(T)
                              * (5.914 - 0.5 * np.log(T) + 0.01184 * T ** (1.0 / 3.0)))
                 cool_rec += component
             elif Ne == Z:
                 # Neutral lowest state (e.g. CI, HeI, OI): cool from ionised pool.
                 alpha = self.alpha_rec(Z, Ne, self.soln['T'])
-                component = -alpha * n_e * nION * (1.5 * const.kB * self.soln['T'])
+                component = -alpha * n_e * nION * (1 * const.kB * self.soln['T'])
                 cool_rec += component
             else:
                 # Already-ionised lowest state (e.g. CII, OII):
                 # cool from the lower (neutral) state of this slot back toward parent.
                 alpha = self.alpha_rec(Z, Ne, self.soln['T'])
-                component = -alpha * n_e * n0 * (1.5 * const.kB * self.soln['T'])
+                component = -alpha * n_e * n0 * (1 * const.kB * self.soln['T'])
                 cool_rec += component
 
         self.soln["cool_rec"] = cool_rec
@@ -1096,7 +1196,7 @@ class wind_solution:
                 ],
                 axis=1,
             )
-            return
+            return #expedite skips some heating/cooling terms, so no energy_balance() check
 
         # cumulative differential heating
         cum_heat = pd.Series(
@@ -1195,6 +1295,8 @@ class wind_solution:
             ],
             axis=1,
         )
+        self.energy_balance(warn=print_warnings)
+        self.check_neutral_fractions(warn=print_warnings)
         if self.integrate_outward:
             self._calc_fits()
             self.calc_Coriolis()
@@ -1298,7 +1400,7 @@ class wind_solution:
 
     def calc_massloss(self):
         '''Calculates mass loss in g/s. 
-        NOTE: Multiplied by a factor of 0.33 which encodes adjustments for spherical geometry (to account for Wind-AE taking the substellar point in the planet's atmosphere) and horizontal heat redistribution (Murray-Clay et al. 2009).
+        NOTE: Multiplied by a factor of 0.3 which encodes adjustments for spherical geometry (to account for Wind-AE taking the substellar point in the planet's atmosphere) and horizontal heat redistribution (Murray-Clay et al. 2009).
         '''
         indx = self.crit_index
         self.Mdot = (
@@ -1307,9 +1409,32 @@ class wind_solution:
             * self.soln["r"].iloc[indx] ** 2
             * self.soln["rho"].iloc[indx]
             * self.soln["v"].iloc[indx]
-        ) * 0.33
+        ) * 0.3
+        self.string_Mdot = "%.2e" % self.Mdot
         return
 
+    def calc_F_XUV(self, range=[13.6,2000], units='eV'):
+        '''Since the input to Wind-AE is the total flux over the wavelength range of the spectrum currently loaded, this conveniently returns the XUV (or any) flux over the desired range (default=[13.6-2000eV]).
+        
+        Args:
+            range (list): Energy or wavelength range.
+            units (str): Units of range.
+        
+        Returns:
+            float: integrated flux over the range.
+        '''
+        if units not in ['eV','cm','nm','ergs']:
+            raise ValueError("Invalid units: Options are eV, cm, nm, or ergs.")
+        E_eV = self.E_wl/const.eV
+        range = np.asarray(range)
+        #convert range to eV via cm
+        if units == 'cm':
+            range = const.h*const.c/(range)/const.eV
+        elif units == 'nm':
+            range = const.h*const.c/(range*1e-7)/const.eV
+        elif units == 'ergs':
+            range = range/const.eV
+        return sum(self.F_wl[(E_eV<max(range)) & (E_eV>min(range))])
 
     def alpha_rec(self, Z, Ne, T):
         """Adapted from the CLOUDY rrfit fortran agorithm. Computes the temperature-dependent
@@ -1563,6 +1688,140 @@ class wind_solution:
             * (self.R_exo * self.scales_dict['r']) ** 2
         )
         return self.Mdot_Jeans
+
+    _ALPHA_POL = {
+        'H': 0.667e-24, 'C': 1.76e-24, 'Ne': 0.396e-24, 'Mg': 10.6e-24,
+        'Si': 5.38e-24, 'Ca': 22.8e-24, 'Fe': 8.4e-24,
+    }
+
+    def _b_H_metal(self, element, kind, T, n_e, sigma12=2.58e-8, coulomb='burgers'):
+        '''Gene4id binary diffusion coefficients b = n*D (cm^-1 s^-1) for carrier species H or H+
+        carrying some metal species, M or M+ (except O, which uses the well-constrained Zahnle et al. 1990,
+        Note: These forms do not recover the Zahnle et al. 1990 values for O and this discrepancy is
+        currently unresolved in the field as of 12/2026).
+
+        All forms are density independent (b = n_partner * D) and are built from the
+        first-order Chapman-Enskog / Schunk & Nagy collision frequencies, with
+        D_st = kT / (m_s * nu_st) and nu_st = n_t * nu_hat_st.
+
+        Args:
+            element (str): element symbol, e.g. 'Fe'; must be in self.element_list.
+            kind (str): 'neut' (H0-M0), 'partial_metal' (H0-M+), 'partial_H' (H+-M0), 'ion' (H+-M+).
+            T (array): temperature (K).
+            n_e (array): electron density (cm^-3), only used for the Coulomb logarithm.
+            sigma12 (float): H-M hard-sphere collision diameter in cm for 'neut'. Default 2.58 A,
+                the value assumed for H-Fe by Linssen et al. 2024 (sunbather, arXiv:2404.12775).
+                No measured H-Fe value is known as of 2026; b scales as sigma12^-2.
+            coulomb (str): 'burgers' (default; first-principles Coulomb diffusion) or
+                'zahnle' (rescales the Zahnle et al. 1990 H+-O+ constant by the reduced-mass
+                ratio, so O and M share one calibration).
+        '''
+        idx = self.element_list.index(element)
+        m_M = self.atomic_masses[idx]                    # g (same units as const.mH)
+        m_H = const.mH
+        mu = m_H*m_M/(m_H + m_M)                         # reduced mass (g)
+
+        if kind == 'neut':
+            # Chapman-Enskog rigid-sphere (Omega=1) diffusion coefficient:
+            #   b = (3/16) * sqrt(2 pi kT / mu) / (pi sigma12^2)
+            # Chapman & Cowling (1970); Bird, Stewart & Lightfoot (2001), Sect. 17.3.
+            # Same form used for H-Fe by Linssen et al. 2024 (their Eq. 13, from Cussler 2009).
+            return (3.0/16.0)*np.sqrt(2.0*np.pi*const.kB*T/mu)/(np.pi*sigma12**2)
+
+        if kind == 'partial_metal':
+            # H0 - M+: H is polarized by the ion (Langevin). Frequency of ion i on neutral n:
+            #   nu_in = 2.21 pi n_n [m_n/(m_i+m_n)] sqrt(alpha_n e^2/mu_in)
+            # Dalgarno, McDowell & Williams (1958); Schunk & Nagy (2009), Ionospheres 2nd ed., Table 4.4.
+            # b = kT / (m_i * nu_hat). Gives b ~ T (cf. 3.66e16*T for H0-O+, Zahnle et al. 1990).
+            nu_hat = 2.21*np.pi*(m_H/(m_H + m_M))*np.sqrt(self._ALPHA_POL['H']*const.e**2/mu)
+            return const.kB*T/(m_M*nu_hat)
+
+        if kind == 'partial_H':
+            # H+ - M0: M is polarized by the proton (same Langevin form, roles swapped).
+            # Dalgarno et al. (1958); Schunk & Nagy (2009). Polarizability of M from the CRC Handbook (2011).
+            # Charge exchange (M0 + H+ -> M+ + H) is NOT included here.
+            nu_hat = 2.21*np.pi*(m_M/(m_H + m_M))*np.sqrt(self._ALPHA_POL[element]*const.e**2/mu)
+            return const.kB*T/(m_H*nu_hat)
+
+        if kind == 'ion':
+            if coulomb == 'zahnle':
+                # Zahnle et al. 1990 H+-O+ constant, scaled as mu^(-1/2) (Z=1 for both ions).
+                mu_HO = m_H*(15.999*const.amu)/(m_H + 15.999*const.amu)
+                return 2.29e7*T**(5/2)*np.sqrt(mu_HO/mu)
+            # Coulomb diffusion, equal temperatures (Burgers 1969; Braginskii 1965):
+            #   b = 3 (kT)^(5/2) / (4 sqrt(2 pi) sqrt(mu) Z1^2 Z2^2 e^4 lnLambda)
+            # Equivalent to the ion-ion form of Garcia-Munoz (2007, PSS 55, 1426).
+            # NRL-style Coulomb logarithm, T in eV. For H+-O+ this is ~3x larger than the
+            # Zahnle et al. 1990 constant, i.e. weaker coupling; use coulomb='zahnle' to compare.
+            T_eV = T/(const.eV/const.kB)
+            lnL = np.maximum(23.0 - np.log(np.sqrt(n_e)*T_eV**-1.5), 2.0)
+            return 3.0*(const.kB*T)**2.5/(4.0*np.sqrt(2.0*np.pi)*np.sqrt(mu)*const.e**4*lnL)
+
+        raise ValueError("kind must be 'neut', 'partial_metal', 'partial_H', or 'ion'")
+
+    def crossover_mass(self, kind='neut', element='O', sigma12=2.58e-8, coulomb='burgers'):
+        '''BETA: approximates the neutral-neutral, ion-neutral, or ion-ion crossover mass as a function of radius (Hunten, Pepin & Walker 1987) for H/H+ dragging a heavy element.
+        For element='O' it uses the tabulated H-O coefficients below (unchanged). For any other
+        element in the simulation (e.g. 'Fe', 'Mg', 'Ca') the coefficients come from
+        _b_H_metal(), built from Chapman-Enskog, Langevin polarization and Coulomb collision
+        theory. Treat the non-O results as estimates: the H0-M0 value is uncertain by ~2x (sigma12),
+        and the H0-O0 value of Cooper & Chamberlain (1984) implies a smaller effective cross
+        section (i.e. larger b) than sigma12=2.58 A.
+            b_neut = 7.25e17*T**0.71        #H0-O0, Cooper & Chamberlain 1984
+            b_partial_O = 3.66e16*T         #H0-O+, Zahnle et al 1990
+            b_partial_H = 2.62e16*T         #H+-O0, Zahnle et al 1990
+            b_ion = 2.29e7*T**(5/2)         #H+-O+, Zahnle et al 1990
+
+        Args:
+            kind: 'neut', 'partial_metal' (H0-M+), 'partial_H' (H+-M0), or 'ion'. 
+            element: heavy species whose entrainment is tested ('O' default; 'Fe', 'Mg', 'Ca', ...).
+                Needs columns n_<element>I and n_<element>II in self.soln.
+            sigma12: H-M hard-sphere diameter (cm), element != 'O' and kind='neut' only.
+            coulomb: 'burgers' or 'zahnle', element != 'O' and kind='ion' only (see _b_H_metal).
+
+        Returns:
+            Array of crossover mass in units of hydrogen mass as a function of radius.
+            Entrained if crossover mass > mass of the element in units of m_H (Fe: ~55.8).
+        '''
+        R = self.soln['r']
+        T = self.soln['T']
+        v = self.soln['v']
+        g = const.G*self.Mp/R**2
+
+        n_H0 = self.soln['n_HI']
+        n_Hp = self.soln['n_HII']
+        n_O0 = self.soln['n_'+element+'I']
+        n_Op = self.soln['n_'+element+'II']
+
+        if element == 'O':
+            b_neut = 7.25e17*T**0.71        #H0-O0, Cooper & Chamberlain 1984
+            b_partial_O = 3.66e16*T         #H0-O+, Zahnle et al 1990
+            b_partial_H = 2.62e16*T         #H+-O0, Zahnle et al 1990
+            b_ion = 2.29e7*T**(5/2)         #H+-O+, Zahnle et al 1990
+        else:
+            n_e = self.soln['n_e']
+            b_neut, b_partial_O, b_partial_H, b_ion = (
+                self._b_H_metal(element, k, T, n_e, sigma12=sigma12, coulomb=coulomb)
+                for k in ('neut', 'partial_metal', 'partial_H', 'ion')
+            )
+
+        channels = {
+            'neut':      (n_H0, n_O0, b_neut),
+            'partial_metal': (n_H0, n_Op, b_partial_O),
+            'partial_H': (n_Hp, n_O0, b_partial_H),
+            'ion':       (n_Hp, n_Op, b_ion),
+        }
+        if kind not in channels:
+            raise ValueError("kind must be 'neut', 'partial_metal', 'partial_H', or 'ion'")
+
+        n1, n2, b = channels[kind]
+        X_1 = n1/(n1 + n2)
+        phi_1 = n1*v
+
+        m1 = const.mH   #H+ mass difference from electron loss is negligible here
+        m_crossover = m1 + (const.kB*T*phi_1)/(g*X_1*b)
+        return m_crossover/const.mH
+
 
     def _calc_fits(self):
         '''

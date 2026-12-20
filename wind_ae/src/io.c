@@ -78,7 +78,7 @@ void set_parameters(void) {
  *  \brief Reads in and sets the initial guess for the relaxation domain      *
  *----------------------------------------------------------------------------*/
 
-#define BUFSIZE 1024
+#define BUFSIZE 8192 /* room for 8+2*NSPECIES_MAX columns of %.17e */
 void initial_guess(EQNVARS *equationvars_p) {
   int i,j,k,m;
   double radius, density, velocity, temperature, fraction[NSPECIES_MAX], column[NSPECIES_MAX], qew, zed;

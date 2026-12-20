@@ -1,4 +1,4 @@
-I <img src="docs/windae_logo_blue_light.png" alt="Wind-AE Logo" width="350"/>
+<img src="docs/windae_logo_blue_light.png" alt="Wind-AE Logo" width="350"/>
 <h1></h1>
 <h1 style="text-align: center;"><a href="https://wind-ae.readthedocs.io/en/latest/">Read the Docs</a></h1>
 <!-- <button type="button">Click Me!</button> -->
@@ -8,7 +8,7 @@ I <img src="docs/windae_logo_blue_light.png" alt="Wind-AE Logo" width="350"/>
 `Wind-AE` updates [Murray-Clay et al. (2009)](https://ui.adsabs.harvard.edu/abs/2009ApJ...693...23M/abstract) to allow for the modeling of atomic metals and multifrequency XUV stellar spectra (Broome et al. 2025). If you use `Wind-AE`, please cite [Broome et al. (2025)](https://ui.adsabs.harvard.edu/abs/2025ApJ...995..198B/abstract). 
 
 
-Take advantage of `Notebooks/Quickstart.ipynb` to get a quick orientation to `Wind-AE` and please report any bugs via [Github](https://github.com/mibroome/wind-ae/issues) or via email to broome.astro@gmail.com.
+Take advantage of `Notebooks/Quickstart.ipynb` to get a quick orientation to `Wind-AE` or feel free to run quick solutions for non-peer-reviewed purposes with `Notebooks/Conference_Mode.ipynb` and please report any bugs via [Github](https://github.com/mibroome/wind-ae/issues) or via email to broome.astro@gmail.com.
 
 ![Build Status](https://github.com/mibroome/wind-ae/actions/workflows/python-pkg.yml/badge.svg)
 [![Coverage Status](https://coveralls.io/repos/github/mibroome/wind-ae/badge.svg?branch=main)](https://coveralls.io/github/mibroome/wind-ae?branch=main)
@@ -24,6 +24,15 @@ Take advantage of `Notebooks/Quickstart.ipynb` to get a quick orientation to `Wi
 - Conductive, recombination, and free-free cooling are now independently toggleable flags; Fe/Mg/Ca/Ne line cooling and multiple ionization states of the same species are now supported.
 - See the [v2.0 release notes](RELEASE_NOTES_v2.0.md) for the full list of changes, including a couple of renamed functions.
 
+### What's new in v3.0
+- **Photoionization fix**: the primary ionization and heating rates no longer include the extra opacity-fraction factor $\epsilon_s$ of Broome et al. (2025) Eq. 9, which double-counted absorption by competing species ($e^{-\tau}$ already accounts for it). This raises heating and mass-loss rates where several species absorb at the same energies (e.g., H/He above 24.6 eV). Re-converge solutions saved with earlier versions.
+- **Inner-shell X-ray cross sections**: K- and L-shell cross sections and edges for all species up to Zn now come from Verner & Yakovlev (1995) (CLOUDY's `phfit.dat`), replacing the Band et al. (1990) K-shell fits.
+- **Solar spectra included**: the FISM2 solar spectra (2009-01-01 by default, plus 2002-01-01 and 1992-07-30) now ship with `Wind-AE`, so nothing is downloaded and `requests`, `pyarrow` and `fastparquet` are no longer required.
+- **FUV spectra**: photons below 13.6 eV can ionize metals (e.g., Mg I, C I) all the way down to the base of the simulation. The new `converge_Ys_rmin()` sets their base neutral fractions to photoionization equilibrium; it runs automatically in `add_metals()`, `ramp_spectrum()`, `ramp_metallicity()` and as the last step of `polish_bcs()`.
+- **Energy-balance check**: `sim.windsoln.energy_balance()` raises an `EnergyBalanceWarning` if the post-facto heating and cooling terms don't sum to zero, e.g., for a solution saved with an older version, or a heating/cooling term added to the C code but not to the post-facto calculation. `tests/test_energy_balance.py` checks the same.
+- See the [v3.0 release notes](RELEASE_NOTES_v3.0.md) for the full list of changes.
+
+
 Is Wind-AE the right tool for me?
 ----------------------
 `Wind-AE` is well-suited for users interested in **quickly estimating mass loss rates** or outflow structure. Outflow structure includes bulk temperature and per-species ionization fractions as a function of radius, so can be easily translated into approximating and **predicting observables and transits**, including metastable helium (He 10830 Å) transits, though a He transit module is not yet included. Precise modeling of lower atmosphere (< ~100 $\mu$bar) is considered necessary for highly accurate transit models, but Wind-AE can be easily coupled to lower atmosphere photochemistry models whose outputs can (e.g., radius, temperature, abundances, ionization fractions, etc. at 1 $\mu$bar) can be fed into Wind-AE as inputs.  
@@ -35,8 +44,8 @@ Because `Wind-AE` runs on the order of seconds to minutes, it can be (and has be
 #### `Wind-AE` can model:
 - Multiple atomic species
 - Multiple ionization states of the same species (e.g., simultaneously tracking C I and C II as a linked ionization chain)
-- X-ray physics (secondary ionizations and K-shell ionization cross-sections for relevant metals)
-- Both low and high stellar XUV flux
+- X-ray physics (secondary ionizations and inner-shell (K- and L-shell) photoionization cross sections for metals)
+- Both low and high stellar XUV flux, and FUV photons below 13.6 eV
 - **Heating & Cooling**: Ionization heating, bolometric heating & cooling (negligible in wind), PdV cooling (work done due to expansion of gas), radiative / atomic line cooling (Lyman-alpha; O, C, Fe, Mg, Ca, and Ne lines), recombination cooling, free-free (bremsstrahlung) cooling, and, optionally, self-consistent conductive cooling (see note below)
 #### `Wind-AE` does not (currently) include:
 - **Magnetic fields**
@@ -71,10 +80,6 @@ Requirements
 * `astropy`
 * `pandas`>=2.2.3
 * `matplotlib` 
-* `datetime`
-* `pyarrow` 
-* `fastparquet`
-* `requests` 
 * `ChiantiPy`
 
 Installation
@@ -121,14 +126,14 @@ pip install -e .
 
 ### Confirming the import was successful
 
-Run tests (optional). Estimated time: 4 minutes.
+Run tests (optional). Estimated time: 2 minutes.
 ```angular2html
-cd wind-ae && pytest
+pytest tests/*
 ```
 
 Otherwise, you can test the install by running
 ```angular2html
-python -c "import wind_ae"
+python3 -c "import wind_ae"
 ```
 
 Now you can run `Wind-AE` from anywhere! As seen in the tutorial (`Notebooks/Quickstart.ipynb`), the following imports are helpful for most purposes. 
@@ -137,7 +142,6 @@ from wind_ae.wrapper.relax_wrapper import wind_simulation as wind_sim
 from wind_ae.wrapper.wrapper_utils.plots import energy_plot, six_panel_plot, quick_plot 
 from wind_ae.wrapper.wrapper_utils import constants as const
 from wind_ae.wrapper.wrapper_utils.system import system
-from wind_ae.wrapper.wrapper_utils.spectrum import spectrum
 ```
 
 > **Note (v2.0+)**: Every `sim = wind_sim()` instance now creates its own isolated temporary working directory (`sim.workdir`, cleaned up automatically or via `sim.cleanup()`), so multiple simulations can now be run simultaneously without overwriting one another's `inputs/`/`saves/` files. `wind_simulation` also supports the context-manager protocol: `with wind_sim() as sim: ...` calls `cleanup()` for you on exit.
@@ -176,4 +180,4 @@ sim.ramp_molecular_erfc(v_drop=erf_loc, rate=erf_rate)
 
 --------
 ## AI Use Statement
-Claude web (primarily model Sonnet 5.0) was used in `Wind-AE`'s v2.0 development to assist with refactoring `Wind-AE` for runtime improvements, with the implementation of the conductive cooling scheme in the code, and updating the docs for v2.0 release. All scientific content, methodology, and interpretations are the authors' own. The authors have reviewed and verified all code, outputs, and text, and take full responsibility for the integrity and accuracy of the work.
+Claude web (primarily model Sonnet 5.0) was used in `Wind-AE`'s v2.0 development to assist with refactoring `Wind-AE` for runtime improvements, with the implementation of the conductive cooling scheme in the code, and updating the docs for v2.0 release. All scientific content, methodology, and interpretations are the authors' own. The authors have reviewed and verified all code, outputs, and text, and take full responsibility for the integrity and accuracy of the work. Claude (model Opus 5.5) was also used to review a list of suspected bugs and to implement the fixes the authors approved.

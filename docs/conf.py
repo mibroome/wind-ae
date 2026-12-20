@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.abspath('../..'))
 project = 'Wind-AE'
 copyright = '2025, Madelyn Broome, John McCann, Ruth Murray-Clay'
 author = 'Madelyn Broome, John McCann, Ruth Murray-Clay'
-release = '2.0.0'
+release = '3.0.0'
 root_doc = 'index'
 autodoc_member_order = 'bysource'
 

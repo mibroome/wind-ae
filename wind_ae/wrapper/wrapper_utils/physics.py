@@ -40,12 +40,13 @@ class physics:
         self.gamma = gamma
         
     def physics_tuple(self):
-        return (self.HX, self.species_list, self.atomic_masses, self.kappa_opt, self.kappa_IR, self.gamma)
+        #same order as inputs.write_physics_params and windsoln.physics_tuple
+        return (self.HX, self.species_list, self.molec_adjust, self.atomic_masses, self.kappa_opt, self.kappa_IR, self.gamma)
     
     def print_physics(self):
         print('Physics parameters\n'
               'mass_fraction:        '+str(self.HX)+'    # Mass fraction\n'
-              'species_list:         '+self.species_list+'    #\n'
+              'species_list:         '+str(self.species_list)+'    #\n'
               'atomic_mass:          '+str(self.atomic_masses)+'   #g\n'
               'Z:                    '+str(self.Z)+'         #Atomic number\n'
               'Ne:                   '+str(self.Ne)+'        #Number of electrons per species\n',
@@ -56,7 +57,7 @@ class physics:
     def value(self, var=None):
         if var is None:
             return (self.HX)
-        elif var == "HX" or "mass_fraction":
+        elif var in ("HX", "mass_fraction"):
             return self.HX
         elif var == "species_list":
             return self.species_list
@@ -80,7 +81,7 @@ class physics:
 
         
     def assign(self, var, value):
-        if var == "HX" or "mass_fraction":
+        if var in ("HX", "mass_fraction"):
             self.HX = value
         elif var == "species_list":
             self.species_list = value
@@ -106,11 +107,11 @@ class physics:
     def deepcopy(self):
         new = self.__class__(copy.deepcopy(self.HX), 
                             copy.deepcopy(self.species_list),
-                            copy.deepcopy(self.atomic_masses),
-                            copy.deepcopy(self.Z),
-                            copy.deepcopy(self.Ne),
                             copy.deepcopy(self.molec_adjust),
+                            copy.deepcopy(self.atomic_masses),
                             copy.deepcopy(self.kappa_opt),
                             copy.deepcopy(self.kappa_IR),
                             copy.deepcopy(self.gamma))
+        new.Z = copy.deepcopy(self.Z) #set from atomic_table in __init__; carried over as-is
+        new.Ne = copy.deepcopy(self.Ne)
         return new

@@ -287,7 +287,7 @@ static void set_odeint_soln(int i, double end, double *ystart,
 
   /* dT/dr via finite difference (consistent with relaxation cache) */
   {
-    double dr_code = (end - equationvars_p->r[i-1]) / parameters.Rp;
+    double dr_code = end - equationvars_p->r[i-1]; /* r already in units of Rp */
     equationvars_p->dTdr[i] = (dr_code > 0.0)
                                ? (ystart[3] - equationvars_p->T[i-1]) / dr_code
                                : 0.0;

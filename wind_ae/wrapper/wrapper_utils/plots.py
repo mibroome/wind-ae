@@ -90,7 +90,7 @@ def four_panel_plot(windsoln, ax, ax_Ys=None, label=None, alpha=0.8,
             xlo = radius[0]
             xhi = radius_norm*windsoln.Rmax
             if sub_sonic or not windsoln.integrate_outward:
-                xhi = radius_norm*(windsoln.soln_norm['z'][1]+1.)
+                xhi = radius_norm*windsoln.R_sp
             if past_rmin:
                 xlo = radius_norm*windsoln.Rmin
             ax[i][j].set_xlim([min(xlims[0], xlo)/x_overplot,
@@ -133,9 +133,9 @@ def four_panel_plot(windsoln, ax, ax_Ys=None, label=None, alpha=0.8,
             # Plot sonic point as dashed red line (overtop line_color solid)
             vaf = 0.75 # vert_alpha_factor
             if sonic_vert:
-                ax[i][j].axvline(radius_norm*(windsoln.soln_norm['z'][1]+1.),
+                ax[i][j].axvline(radius_norm*windsoln.R_sp,
                                  c='red', alpha=vaf*alpha, ls='--', zorder=3)
-                ax[i][j].axvline(radius_norm*(windsoln.soln_norm['z'][1]+1.),
+                ax[i][j].axvline(radius_norm*windsoln.R_sp,
                                  c=line_color, alpha=vaf*alpha, ls='-', zorder=2)
             if j == len(ax[0])-1:
                 ax[i][j].tick_params(axis='both', which='both', right=True)
@@ -279,7 +279,7 @@ def quick_plot(soln, Mdot_legend=True, c='k', ls='-', label='',label_dim=[0,1.3,
     if first_plotted==True:
         fig, ax = plt.subplots(stack,2,sharex=True,figsize=[11,6])
         fig.subplots_adjust(hspace=0)
-        ax[1,0].axvline(radius_norm*(soln.soln_norm['z'][1]+1.),
+        ax[1,0].axvline(radius_norm*soln.R_sp,
                         c=c, alpha=alpha, ls='--', zorder=3,label='Sonic Point')
         ax[1,0].axvline(R_H,ls=':',c=c,label='Hill Radius')
         if soln.Rmax > soln.R_cori:
@@ -340,7 +340,7 @@ def quick_plot(soln, Mdot_legend=True, c='k', ls='-', label='',label_dim=[0,1.3,
     for k in range(2):
         ax[1,k].set_xlabel(r'Radius (R$_p$)')
         for m in range(stack):
-            ax[m,k].axvline(radius_norm*(soln.soln_norm['z'][1]+1.),
+            ax[m,k].axvline(radius_norm*soln.R_sp,
                              c=c, alpha=alpha, ls='--', zorder=3)
             ax[m,k].axvline(R_H,ls=':',c=c)
     plt.gca().set_xlim(left=soln.Rmin)
@@ -399,7 +399,7 @@ def six_panel_plot(soln,Mdot_legend=True,c='k',ls='-',label='',
     if first_plotted==True:
         fig, ax = plt.subplots(stack,2,sharex=True,figsize=[11,9])
         fig.subplots_adjust(hspace=0)
-        ax[1,0].axvline(radius_norm*(soln.soln_norm['z'][1]+1.),
+        ax[1,0].axvline(radius_norm*soln.R_sp,
                      c=c, alpha=alpha, ls='--', zorder=3,label='Sonic Point')
         ax[1,0].axvline(R_H,ls=':',c=c,label='Hill Radius')
         if soln.Rmax > soln.R_cori:    
@@ -503,7 +503,7 @@ def six_panel_plot(soln,Mdot_legend=True,c='k',ls='-',label='',
     for k in range(2):
         ax[2,k].set_xlabel(r'Radius (R$_p$)')
         for m in range(stack):
-            ax[m,k].axvline(radius_norm*(soln.soln_norm['z'][1]+1.),
+            ax[m,k].axvline(radius_norm*soln.R_sp,
                              c=c, alpha=alpha, ls='--', zorder=3)
             ax[m,k].axvline(R_H,ls=':',c=c)
 #             if soln.Rmax > soln.R_cori:
@@ -823,7 +823,7 @@ def collisionality_plot(windsoln, ax, legend=True, same_colors=False,
     xlo = windsoln.soln_norm['r'][0]
     xhi = windsoln.Rmax
     if sub_sonic or not windsoln.integrate_outward:
-        xhi = 0.997*(windsoln.soln_norm['z'][1]+1.)
+        xhi = 0.997*windsoln.R_sp
     if past_rmin:
         xlo = windsoln.Rmin
     xlims = (ax.get_xlim() if not empty else (np.inf, -np.inf))

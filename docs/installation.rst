@@ -14,10 +14,6 @@ ______________
 - astropy
 - pandas >= 2.2.3
 - matplotlib
-- datetime
-- pyarrow
-- fastparquet
-- requests
 - ChiantiPy
 
 Installation Instructions
@@ -76,7 +72,7 @@ To compile from the source
 Confirming the import was successful
 ---------------------------------------
 
-Run tests (optional). Estimated time: 4 minutes
+Run tests (optional). Estimated time: 6 minutes
 
 .. code-block:: bash
 

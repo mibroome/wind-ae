@@ -44,7 +44,7 @@ instructions on :ref:`installation` of the project.
 
 AI Use Statement
 ===========================
-We used Claude web (primarily model Sonnet 5.0) in **Wind-AE**'s v2.0 development to assist with refactoring **Wind-AE** for runtime improvements, with the implementation of the conductive cooling scheme in the code, and updating the docs for v2.0 release. All scientific content, methodology, and interpretations are the authors' own. The authors have reviewed and verified all code, outputs, and text, and take full responsibility for the integrity and accuracy of the work.
+We used Claude web (primarily model Sonnet 5.0) in **Wind-AE**'s v2.0 development to assist with refactoring **Wind-AE** for runtime improvements, with the implementation of the conductive cooling scheme in the code, and updating the docs for v2.0 release. All scientific content, methodology, and interpretations are the authors' own. The authors have reviewed and verified all code, outputs, and text, and take full responsibility for the integrity and accuracy of the work. Claude (model Opus 5.5) was also used to review a list of suspected bugs and to implement the fixes the authors approved.
 
 
 Contents
@@ -59,6 +59,7 @@ Contents
    Quickstart
    relax_wind.rst
    windsoln.rst
+   windsoln_variables.rst
    additional_modules.rst
 
 Indices and Tables

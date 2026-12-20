@@ -17,8 +17,8 @@ class spectrum:
         Initialize a Spectrum object for solar or user-defined spectra.
 
         Args:
-            lisird (bool, optional): If True, use a scaled FISM2 `LISIRD <https://lasp.colorado.edu/lisird/data/fism_daily_hr>`__ solar spectrum from the selected date. If False, use user input. Defaults to True.
-            date (str, optional): Date of solar observation (format: '%YYYY-%mm-%dd'). Defaults to '2009-01-01'.
+            lisird (bool, optional): If True, use a scaled FISM2 `LISIRD <https://lasp.colorado.edu/lisird/data/fism_daily_hr>`__ solar spectrum from the selected date, stored in wind_ae/spectra/fism2_solar_<date>. If False, use user input. Defaults to True.
+            date (str, optional): Date of solar observation (format: 'YYYY-MM-DD'). Stored dates: '2009-01-01' (default), '2002-01-01', '1992-07-30'.
             spectrum_file (str, optional): If lisird is False, path to CSV file of user spectrum. File should contain headers: 'wl' (cm), 'F_wl' (erg/s/cm^2/cm), 'unc', 'nu' (1/s), 'F_nu'. Defaults to ''.
             wl_norm (float, optional): Converts cm to another wavelength unit via division. Defaults to 1e-7 (nanometers).
             print_warning (bool, optional): If True, print warnings. Defaults to False.
@@ -30,7 +30,6 @@ class spectrum:
             norm_span (np.ndarray): Normalized wavelength span.
             rslv_span (np.ndarray): Resolved wavelength span.
             spectrum_file (str): Path to spectrum file (if user input).
-            kshell_ionpots (dict): K-shell ionization potentials for select elements.
 
         """
         #Scaled and smoothed solar spectrum from LISIRD mission
@@ -53,8 +52,6 @@ class spectrum:
         self.set_normalized(*self.norm_span)
         self.set_window(*self.rslv_span)
         self.spectrum_file = spectrum_file
-        self.kshell_ionpots = { 'C':308.67523704,  'N':426.57706307,  'O':563.23652347, 
-                    'Mg':1336.8046517 , 'Si':1877.59068171, 'S':2512.3371317 }
         return
 
 
@@ -177,14 +174,12 @@ class spectrum:
         if type(species) is str:
             spaced_species = McAtom.formatting_species_list([species])[0]
             self.glq_spectrum.add_species(spaced_species)
-            if spaced_species[0] in self.kshell_ionpots:
-                self.glq_spectrum.add_species(spaced_species,kshell=True)
+            self.glq_spectrum.add_species(spaced_species,kshell=True) #inner-shell (K, L) edges, if any
         else:
             for s in species:
                 spaced_species = McAtom.formatting_species_list([s])[0]
                 self.glq_spectrum.add_species(spaced_species)
-                if spaced_species[0] in self.kshell_ionpots:
-                    self.glq_spectrum.add_species(spaced_species,kshell=True)
+                self.glq_spectrum.add_species(spaced_species,kshell=True) #inner-shell (K, L) edges, if any
         self.species_list = self.glq_spectrum.species_list
         return
 

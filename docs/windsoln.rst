@@ -9,6 +9,8 @@ Perform postfacto calculations
 ------------------------------------
 Any values that can be computed from velocity, temperature, density, and ionization structure are (and can be, upon requested) included in ``add_user_vars()`` and are accessible via the dataframe ``sim.windsoln.soln[]``
 
+See :ref:`windsoln_variables` for a table of all variables with units.
+
 - ``sim.windsoln.soln[]`` values are all as a function of radius (normalized values available via ``sim.windsoln.soln[]``):
    - Radius - 'r' (cm), 'z' (:math:`r = R_min + q*z`), 
    - Mass density - 'rho' (g/cm^3)
@@ -48,6 +50,7 @@ Any values that can be computed from velocity, temperature, density, and ionizat
       - Diagnostic only (always computed, but never included self-consistently in the energy equation):
          - Gravitational heating/cooling - 'cool_grav' (ergs :math:`s^{-1} cm^{-3}`)
       - Cumulative differential heating - 'cum_heat' (ergs :math:`s^{-1} cm^{-3}`)
+      - Energy balance **[NEW in v3.0]**: the terms in the energy equation should sum to zero. ``sim.windsoln.energy_balance()`` checks this (excluding the molecular-to-atomic transition and the first and last few grid points) and raises an ``EnergyBalanceWarning`` if they do not. ``sim.windsoln.energy_terms()`` returns the terms included. If you add a heating or cooling term to the C code, add it to ``add_user_vars()`` and ``energy_terms()`` too.
 
    - Bernoulli Constants - 'bern', 
    - Hydrogen Knudsen number - 'Kn_hb_HI' (hardbody), 'Kn_Co_HI' (Coloumb), 'Kn_mx_HI' (mix of hardbody and Coloumb) [multispecies PLANNED] 
@@ -100,10 +103,14 @@ Assorted Useful Functions
 .. automethod:: wind_ae.wrapper.wrapper_utils.windsoln.wind_solution.add_user_vars
 .. automethod:: wind_ae.wrapper.wrapper_utils.windsoln.wind_solution.calc_mu
 .. automethod:: wind_ae.wrapper.wrapper_utils.windsoln.wind_solution.calc_massloss
+.. automethod:: wind_ae.wrapper.wrapper_utils.windsoln.wind_solution.calc_F_XUV
 .. automethod:: wind_ae.wrapper.wrapper_utils.windsoln.wind_solution.current_metallicity
 .. automethod:: wind_ae.wrapper.wrapper_utils.windsoln.wind_solution.tau_array
 .. automethod:: wind_ae.wrapper.wrapper_utils.windsoln.wind_solution.calc_tau1_radius
 .. automethod:: wind_ae.wrapper.wrapper_utils.windsoln.wind_solution.alpha_rec
+.. automethod:: wind_ae.wrapper.wrapper_utils.windsoln.wind_solution.energy_terms
+.. automethod:: wind_ae.wrapper.wrapper_utils.windsoln.wind_solution.energy_balance
+.. automethod:: wind_ae.wrapper.wrapper_utils.windsoln.wind_solution.check_neutral_fractions
 
 Rarely useful and somewhat deprecated
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

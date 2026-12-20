@@ -11,7 +11,7 @@ from scipy.signal import savgol_filter
 from scipy.interpolate import Akima1DInterpolator
 
 from wind_ae.McAstro.utils import constants as const
-from wind_ae.McAstro.stars.spectrum.lisird import lisird_spectrum
+from wind_ae.McAstro.stars.spectrum.solar import solar_spectrum
 from wind_ae.McAstro.atoms.atomic_species import atomic_species
 
 filed = os.path.dirname(os.path.abspath(__file__))
@@ -45,9 +45,10 @@ class glq_spectrum:
         Keyword arguments:
             filename: str; if lisird=False, csv file of user spectrum saved in wind_ae/spectra/.
                            File should contain headers of: 'wl' (cm),'F_wl' (erg/s/cm^3),'unc'(???),'nu'(1/s),'F_nu'
-            lisird: bool; if True, spectrum will be a scaled version of lisird solar spectrum from selected date.
+            lisird: bool; if True, spectrum will be a scaled version of the stored FISM2 (LISIRD) solar
+                          spectrum from the selected date (wind_ae/spectra/fism2_solar_<date>).
                           if False, spectrum is user input
-            mission: name of the lisird data set to fetch data from
+            mission: name of the stored solar data set (only 'fism2')
             date: The date of the stellar observations (format: %Y-%m-%d)
             wl_norm: Normalizes the wavelength, which is in cm if wl_norm=1
             print_warning: bool; True=prints warnings
@@ -61,8 +62,8 @@ class glq_spectrum:
         if lisird == True:
             self.mission = mission
             self.date = date
-            # Observed spectrum
-            spectrum = lisird_spectrum(mission=mission, date=date, sort_values='wl') #full spectrum at this point
+            # Observed spectrum (stored file, no download)
+            spectrum = solar_spectrum(mission=mission, date=date, sort_values='wl') #full spectrum at this point
             self.spectrum = spectrum
             self.data = spectrum.data
             self.src_file = 'scaled-solar'
@@ -162,64 +163,75 @@ class glq_spectrum:
             
         Arguments:
             species_name: The spectroscopic name of the species, e.g., 'C IV'
+            kshell: If True, only add the species' inner-shell (K, L, ...) ionization
+                    edges as bin breaks (Verner & Yakovlev 1995 thresholds)
         """
-        kshell_ionpots = { 'C':308.67523704,  'N':426.57706307,  'O':563.23652347, 
-                            'Mg':1336.8046517 , 'Si':1877.59068171, 'S':2512.3371317 }
-        # Add to species list
+        # Add to species list (a kshell=True call for a listed species only adds its inner-shell edges)
         for species_obj in self.species_list:
-            element_name = species_name.split()[0]
-            if (species_obj.atomic_data.name == species_name) and (element_name not in kshell_ionpots):
+            if (species_obj.atomic_data.name == species_name) and (kshell == False):
                 # print('WARNING: Species already in list, returning.')
                 return
 #         print("species name added to add_species:",species_name)
         new_atomic_data = atomic_species(species_name)
         if new_atomic_data.verner_data is None:
             return
+        if kshell==True:
+            # inner-shell (K, L, ...) edges; none for H- and He-like ions
+            for edge_E in new_atomic_data.inner_edges:
+                self._add_edge(const.hc/(edge_E*const.eV)/self.wl_norm)
+            # Smooth updated spectrum
+            self.truncate_spectrum(wl_min=self.spectrum.wl_min,wl_max=self.spectrum.wl_max)
+            return
         new_species = species()
         new_species.atomic_data = new_atomic_data
         new_species.I_ion = new_atomic_data.verner_data['E_th']*const.eV
-        if kshell==True:
-            element = species_name.split()[0]
-            if element in kshell_ionpots:
-                new_species.I_ion = kshell_ionpots[element]*const.eV 
-        else:
-            self.species_list.append(new_species) #only append if not kshell
-            new_species.sigma = (
-                new_atomic_data.cross_section(self.data['E']/const.eV)
-            )
-
+        self.species_list.append(new_species)
+        new_species.sigma = (
+            new_atomic_data.cross_section(self.data['E']/const.eV)
+        )
         new_species.threshold_wl = const.hc/new_species.I_ion
         new_species.threshold_wl /= self.wl_norm
-        idx_new_species = np.where(self.data_norm['wl']<=new_species.threshold_wl)[0][-1]
-        idx_old = np.zeros_like(self.species_breaks)
-        for j in range(len(self.species_breaks)):
-            idx_old[j] = np.where(self.data_norm['wl']<=self.species_breaks[j])[0][-1]
-        potential_window_size = np.abs(idx_old - idx_new_species)
-        # Add species edge to species breaks
-        if len(self.species_breaks) == 0:
-            self.species_breaks = np.array([new_species.threshold_wl])
-        else:
-            if potential_window_size.any() >= 21: #hardcoded for now, but should make variable
-                self.species_breaks = (
-                    np.concatenate((np.array([new_species.threshold_wl]),
-                                    self.species_breaks))
-                )
-            self.species_breaks.sort()
-        # Add species edge to binning
-        if new_species.threshold_wl not in self.bin_breaks and potential_window_size.any() >= 21:
-            self.bin_spectrum(list(self.bin_breaks)+[new_species.threshold_wl])
-        else:
-            self.bin_spectrum(list(self.bin_breaks))
-        if kshell==False:
-            self.n_species += 1
+        self._add_edge(new_species.threshold_wl)
+        self.n_species += 1
         # Smooth updated spectrum
         self.truncate_spectrum(wl_min=self.spectrum.wl_min,wl_max=self.spectrum.wl_max) 
-
-        #Add a bin edge for the k-shell ionization edge for C, N, O, Mg, Si, etc.
 
         #added arguments to truncate_spectrum to get access to smoothing ability of the function without actually
         #truncating the spectrum (which we don't want to do in the full case). wl_min and max should be updated 
         #anyways when actually truncating, so should hopefully still work as John intended
+
+
+    def _add_edge(self, threshold_wl):
+        """
+        Description:
+            Adds an ionization edge (normalized wavelength) to the species breaks and
+            bin breaks, unless it is outside the data or within 21 data points of an
+            existing species break, then rebins.
+        """
+        # Only edges inside the spectrum's wavelength range can become breaks
+        # (e.g., the Fe K edge at 0.17 nm lies outside most spectra)
+        in_range = (self.data_norm['wl'].min() <= threshold_wl <= self.data_norm['wl'].max())
+        if in_range:
+            idx_new_species = np.where(self.data_norm['wl']<=threshold_wl)[0][-1]
+            idx_old = np.zeros_like(self.species_breaks)
+            for j in range(len(self.species_breaks)):
+                idx_old[j] = np.where(self.data_norm['wl']<=self.species_breaks[j])[0][-1]
+            potential_window_size = np.abs(idx_old - idx_new_species)
+            # Add species edge to species breaks
+            if len(self.species_breaks) == 0:
+                self.species_breaks = np.array([threshold_wl])
+            else:
+                if (potential_window_size >= 21).all(): #hardcoded for now, but should make variable
+                    self.species_breaks = (
+                        np.concatenate((np.array([threshold_wl]),
+                                        self.species_breaks))
+                    )
+                self.species_breaks.sort()
+        # Add species edge to binning
+        if in_range and (threshold_wl not in self.bin_breaks) and (potential_window_size >= 21).all():
+            self.bin_spectrum(list(self.bin_breaks)+[threshold_wl])
+        else:
+            self.bin_spectrum(list(self.bin_breaks))
 
 
     def remove_species(self, species_name):
@@ -304,9 +316,19 @@ class glq_spectrum:
         # including wl_min/max
         new_breaks = np.asarray(new_breaks)
         for sbreak in self.species_breaks:
+            if sbreak not in new_breaks: #edge outside [wl_min, wl_max], keep window bounds
+                continue
             mk = ((abs(new_breaks-sbreak)>=0.1*(1e-7/self.wl_norm))
                   |(new_breaks==sbreak))
             new_breaks = new_breaks[mk]
+        # Drop interior breaks (e.g., K-shell edges) that would leave fewer data points between
+        # them and a window bound than the smoothing window needs (21, as in add_species)
+        if len(new_breaks) > 2:
+            wl = self.data_norm['wl'].to_numpy()
+            n_between = lambda a, b: np.sum((wl >= min(a, b)) & (wl <= max(a, b)))
+            interior = [br for br in new_breaks[1:-1]
+                        if (n_between(new_breaks[0], br) >= 21) and (n_between(br, new_breaks[-1]) >= 21)]
+            new_breaks = np.asarray([new_breaks[0]] + interior + [new_breaks[-1]])
         # Check that edges are duplicated
         if (len(new_breaks) > 1 and
             abs(new_breaks[0]-new_breaks[1])/new_breaks[0] < 1e-5):
@@ -398,7 +420,7 @@ class glq_spectrum:
 
     def smooth_spectrum(self, n_passes=10, savgol_window=21, savgol_degree=1,
                         desired_degree=None, lsq_err=1e-3, crit_dist=None,
-                        d2_crits=True, conserve_phi=True):
+                        d2_crits=True, conserve_phi=True, max_passes=1000):
         """
         Description:
             Smooths the spectrum by running the spectrum through multiple
@@ -417,6 +439,7 @@ class glq_spectrum:
             crit_dist: Minimum distance between critical points
             d2_crits: Add second derivative roots to critical points
             conserve_phi: Conserve Phi if True, else conserve F
+            max_passes: Maximum passes when smoothing to crit_dist or desired_degree
             norm_span: Sets the normalization span, defaults to ROI
             rslv_span: Sets the resolved span, defaults to ROI
         """
@@ -444,7 +467,8 @@ class glq_spectrum:
         if len(self.data_norm['wl'].values) > 4000: #RUTH'S HACK
             if self.print_warning == True:
                 print("High resolution spectrum: Changing savgol_window and turning off d2_crits")
-            savgol_window = self.hires_savgol_window 
+            if self.hires_savgol_window != 0: #0 in the spectrum file header means not set
+                savgol_window = self.hires_savgol_window 
             d2_crits = False 
             
         for n in range(self.n_bins):
@@ -501,6 +525,11 @@ class glq_spectrum:
                     crits.sort()
                     if len(crits) < 2 or np.diff(crits).min() > crit_dist:
                         break
+                    if self.n_passes[n] >= max_passes:
+                        if self.print_warning == True:
+                            print(f"WARNING: Bin {n} stopped smoothing after {max_passes} passes "
+                                  "before reaching the minimum critical-point distance.")
+                        break
             else:
                 # Smooth until fit by a polynomial of desired degree
                 self.n_passes[n] = 0
@@ -526,6 +555,12 @@ class glq_spectrum:
                             np.polyval(poly, self.data_norm['wl'][mk]),
                             self.data_norm['wl'][mk])
                     )
+                    if self.n_passes[n] >= max_passes:
+                        if self.print_warning == True:
+                            print(f"WARNING: Bin {n} stopped smoothing after {max_passes} passes "
+                                  "before reaching a polynomial fit of the desired degree.")
+                        self.f_poly[n] = poly
+                        break
                     if abs(frac-poly_frac)/frac > 1e-3:
                         continue
                     if not residual.size:
@@ -709,6 +744,29 @@ class glq_spectrum:
                 )
                 self.Phi_smth_rslv[b][sb] = self.Phi_rslv*phi_smth_sb
                 self.F_smth_rslv[b][sb] = self.F_rslv*f_smth_sb
+            # Renormalize the smoothed spectrum to conserve the photon number and energy of the
+            # unsmoothed spectrum in each bin (Broome et al. 2025, App. E). Repeated Savitzky-Golay
+            # passes leak flux across bin edges, which is not negligible for narrow bins.
+            # Unsmoothed bin fractions come from the cumulative integral (uniform flux within each
+            # data interval), so the bins add up to the resolved span exactly.
+            left, right = self.bin_breaks[b], self.bin_breaks[b+1]
+            if self.rslv_span is not None and np.asarray(self.rslv_span).size == 2:
+                left, right = max(self.rslv_span[0], left), min(self.rslv_span[-1], right)
+                span = [self.rslv_span[0], self.rslv_span[-1]]
+            else:
+                span = [self.bin_breaks[0], self.bin_breaks[-1]]
+            if right <= left:
+                continue
+            raw = []
+            for col in ('phi_wl', 'f_wl'):
+                cum = integrate.cumulative_trapezoid(self.data_norm[col], self.data_norm['wl'], initial=0)
+                c = np.interp([left, right, span[0], span[1]], self.data_norm['wl'], cum)
+                raw.append((c[1]-c[0])/(c[3]-c[2]))
+            smth_phi_b = np.nansum(self.Phi_smth_rslv[b])
+            smth_f_b = np.nansum(self.F_smth_rslv[b])
+            if smth_phi_b > 0 and smth_f_b > 0:
+                self.Phi_smth_rslv[b] = [x*self.Phi_rslv*raw[0]/smth_phi_b for x in self.Phi_smth_rslv[b]]
+                self.F_smth_rslv[b] = [x*self.F_rslv*raw[1]/smth_f_b for x in self.F_smth_rslv[b]]
         return
 
 
@@ -935,6 +993,29 @@ class glq_spectrum:
                 df.iloc[FPbreaks[b-1]:FPbreaks[b],1].sum()
             )
             df.iloc[FPbreaks[b-1]:FPbreaks[b],1] *= PhioverFuv[b]
+        if kind == 'full':
+            # Also conserve energy in each bin: tilt the weights linearly in E about their photon-weighted
+            # mean energy, wPhi_i -> wPhi_i*(1 + c*(E_i - E_mean)). This leaves sum(wPhi) (photon number)
+            # unchanged and sets sum(E*wPhi) to the bin's energy flux, sum(F_smth_rslv)/F_tot (which
+            # set_smoothing renormalizes to the unsmoothed spectrum's energy in the bin).
+            for b in range(self.n_bins):
+                lo = 0 if b == 0 else FPbreaks[b-1]
+                E_b = df.iloc[lo:FPbreaks[b],0].to_numpy(dtype=float)
+                w_b = df.iloc[lo:FPbreaks[b],1].to_numpy(dtype=float)
+                if len(w_b) < 2 or w_b.sum() <= 0:
+                    continue
+                E_mean_b = np.sum(E_b*w_b)/np.sum(w_b)
+                var_b = np.sum(w_b*(E_b-E_mean_b)**2)
+                target_b = np.nansum(self.F_smth_rslv[b])/self.F_tot
+                if var_b <= 0:
+                    continue
+                c = (target_b - np.sum(E_b*w_b))/var_b
+                tilt = 1 + c*(E_b-E_mean_b)
+                if np.all(tilt > 0): #keep weights positive; otherwise leave photon-number weights
+                    df.iloc[lo:FPbreaks[b],1] = w_b*tilt
+                elif self.print_warning == True:
+                    print(f"WARNING: Bin {b}: could not conserve both photon number and energy; "
+                          "photon number conserved.")
         df = df.convert_dtypes()
         # Construct header comment
         comment = f'# NPTS: {npts:d}\n'

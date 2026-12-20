@@ -13,6 +13,100 @@ filed = os.path.dirname(os.path.abspath(__file__))
 _Verner = pd.read_csv(filed+'/Verner.csv', comment='#')
 _atomic_masses = pd.read_csv(filed+'/atomic_masses.csv', comment='#')
 
+
+def _load_phfit(path):
+    '''
+    Reads phfit.dat (as distributed with CLOUDY): Verner & Yakovlev (1995) fits for
+    every shell (1s,2s,2p,3s,3p,3d,4s) and Verner et al. (1996) valence-shell fits,
+    for all ions of Z <= 30. See the header of phfit.dat for the format.
+    '''
+    lines = [l for l in open(path).read().split('\n')[1:] if l.strip() and not l.startswith('#')]
+    l_shell = np.array(lines[0].split(), dtype=int) #orbital angular momentum of each shell
+    ninn = np.array(lines[1].split(), dtype=int)    #innermost shell index for the 1996 valence fit, by Ne
+    ntot = np.array(lines[2].split(), dtype=int)    #outermost (valence) shell index, by Ne
+    ph1 = np.zeros((7, 30, 30, 6)) #[shell, Ne-1, Z-1]: E_th, E_0, sigma_0, y_a, P, y_w (1995)
+    ph2 = np.zeros((30, 30, 7))    #[Ne-1, Z-1]: E_0, sigma_0, y_a, P, y_w, y_0, y_1 (1996)
+    section = 1
+    for l in lines[3:]:
+        v = l.split()
+        if v[0] == '-1':
+            section += 1
+            continue
+        if section == 1:
+            ph1[int(v[0]), int(v[1]), int(v[2])] = [float(x) for x in v[3:9]]
+        elif section == 2:
+            ph2[int(v[0]), int(v[1])] = [float(x) for x in v[2:9]]
+    return l_shell, ninn, ntot, ph1, ph2
+
+_l_shell, _ninn, _ntot, _ph1, _ph2 = _load_phfit(filed+'/phfit.dat')
+
+
+def _phfit_shells(Z, Ne):
+    '''
+    Shell bookkeeping of phfit2 (Verner et al. 1996, phfit2.f) for an ion with
+    atomic number Z and Ne electrons. Returns (nout, nint, einn): the valence
+    shell, the innermost shell covered by the 1996 valence fit (1-based) and the
+    energy (eV) of the first inner-shell jump.
+    '''
+    nout = _ntot[Ne-1]
+    if (Z == Ne) and (Z > 18):
+        nout = 7
+    if (Z == Ne+1) and (Z in (20, 21, 22, 25, 26)):
+        nout = 7
+    nint = _ninn[Ne-1]
+    if (Z in (15, 17, 19)) or ((Z > 20) and (Z != 26)):
+        einn = 0.0
+    elif Ne < 3:
+        einn = 1e30
+    else:
+        einn = _ph1[nint-1, Ne-1, Z-1, 0]
+    return nout, nint, einn
+
+
+def phfit_cross_section(Z, Ne, E):
+    '''
+    Total photoionization cross section (Mb), summed over all shells, following
+    phfit2 (Verner et al. 1996): Verner & Yakovlev (1995) shell fits above the
+    first inner-shell jump, Verner et al. (1996) valence fit below it.
+    E in eV (scalar or array).
+    '''
+    E = np.asarray(E, dtype=float)
+    sigma = np.zeros_like(E)
+    nout, nint, einn = _phfit_shells(Z, Ne)
+    for shell in range(1, nout+1):
+        E_th, E_0, sig_0, y_a, P, y_w = _ph1[shell-1, Ne-1, Z-1]
+        if E_th == 0:
+            continue
+        above = (E >= E_th)
+        if (shell < nout) and (shell > nint):
+            above &= (E >= einn) #outer subshells only appear separately above the inner-shell jump
+        use_1995 = (shell <= nint) | (E >= einn)
+        # Verner & Yakovlev (1995), eq. 1
+        y = E/E_0
+        s_1995 = (sig_0*((y-1)**2+y_w**2) * y**(0.5*P-5.5-_l_shell[shell-1])
+                  * (1+np.sqrt(y/y_a))**(-P))
+        # Verner et al. (1996), eq. 1 (valence shell below the inner-shell jump)
+        E_0v, sig_0v, y_av, Pv, y_wv, y_0v, y_1v = _ph2[Ne-1, Z-1]
+        x = E/E_0v - y_0v
+        z = np.sqrt(x**2+y_1v**2)
+        s_1996 = (sig_0v*((x-1)**2+y_wv**2) * z**(0.5*Pv-5.5)
+                  * (1+np.sqrt(z/y_av))**(-Pv))
+        sigma += np.where(above, np.where(use_1995, s_1995, s_1996), 0.0)
+    return sigma
+
+
+def inner_shell_edges(Z, Ne):
+    '''
+    Ionization thresholds (eV) of the inner shells (e.g., K = 1s, L = 2s/2p) of an
+    ion, from Verner & Yakovlev (1995). Empty for H- and He-like ions, whose
+    valence shell is the K shell.
+    '''
+    if Ne < 3:
+        return []
+    nout, nint, einn = _phfit_shells(Z, Ne)
+    return sorted({_ph1[shell-1, Ne-1, Z-1, 0] for shell in range(1, nint+1)
+                   if _ph1[shell-1, Ne-1, Z-1, 0] > 0})
+
 def roman_to_arabic(roman):
     numerals = {'M':1000, 'D':500, 'C':100, 'L':50, 'X':10, 'V':5, 'I':1}
     arabic = 0
@@ -92,6 +186,9 @@ class atomic_species:
                                              &(_Verner['Ne']==self.Ne)]
                     .values[0])
             }
+        # Inner-shell (K, L, ...) thresholds in eV, and the K-shell (1s) threshold (None if no inner K shell)
+        self.inner_edges = inner_shell_edges(self.Z, self.Ne)
+        self.kshell_E = self.inner_edges[0] if len(self.inner_edges) > 0 else None
         if A is None:
             if self.Z == 1:
                 self.A = 1
@@ -130,8 +227,7 @@ class atomic_species:
             print('No Verner data due to faulty atomic_species.\n'
                   '  Try initializing.')
             return
-        kshell_ionpots = { 6:308.67523704,  7:426.57706307,  8:563.23652347, 
-                          12:1336.8046517 , 14:1877.59068171, 16:2512.3371317 }
+        E = np.asarray(E, dtype=float) #handles scalar (e.g., monofrequency) and array input the same way
         x = E/self.verner_data['E_0'] - self.verner_data['y_0']
         y = np.sqrt(x**2+self.verner_data['y_1']**2)
         Fy = (((x-1)**2+self.verner_data['y_w']**2)
@@ -140,44 +236,20 @@ class atomic_species:
                   **(self.verner_data['P']))))
         sigma_0 = self.verner_data['sigma_0']
         sigma = Fy*sigma_0
-        if (self.Z in [6,7,8,9,12,14,16]): #x-rays photoionize certain species' K shell electrons instead
-            #Band et al. 1990
-            a1,a2,a3,a4,a5 = [11.132,5.612,6.9668,8.9690,0.35327] #fit params
-            b1,b2,b3,b4    = [1.6798e-2,3.6703e-4,9.7881e-4,8.0332e-3]
-
-            lowZs = np.array([[2, 2, 112.88, 3.9492],
-            [3, 3, 144.47, 9.3820],
-            [3, 2, 201.22, 3.3064],
-            [4, 4, 184.11, 13.931],
-            [4, 3, 175.67, 15.889],
-            [4, 2, 200.76, 10.343]]) #E_0 and sigma_0 for smaller elements
-
-            if (self.Z in lowZs[:,0]) & (self.Ne in lowZs[:,1]):
-                E_0,sig_0 = lowZs[(lowZs[:,0]==Z) & (lowZs[:,1]==N)][0][2:]
-            else:
-                E_0 = a1 + a2*self.Z + a3*self.Z**2 + (a4+a5*self.Z)*self.Ne #in eV
-                sig_0 = 1/(b1 + b2*self.Z + b3*self.Z**2 + b4*self.Ne) #in Mb (x1e-18 to get to cm^2)
-
-            y = E / E_0 
-            Fy_xray = y**(-1.5) * (1+y**(0.5))**(-4)
-            
-            high_E = kshell_ionpots[self.Z] #setting Kshell ionization energy
-            self.verner_data['E_max'] = np.max(E) #raises the ceiling included in the Verner data 
-            if isinstance(sigma,float)==False: 
-                sigma[E>=high_E] = Fy_xray[E>=high_E]*sig_0 #above the k shell ionization threshold, use K shell cross-sec
-            else: #if monofrequency
-                if E>=high_E:
-                    sigma = Fy_xray*sig_0
-                else:
-                    sigma = sig_0
+        E_max = self.verner_data['E_max']
+        if self.Z <= 30:
+            # Above the first inner-shell jump (Verner E_max), use the total over all shells
+            # (K, L, M... from Verner & Yakovlev 1995, as in phfit2/CLOUDY). Below it this is
+            # the same Verner et al. (1996) valence fit used above.
+            sigma = np.where(E > E_max, phfit_cross_section(self.Z, self.Ne, E), sigma)
+            E_max = np.inf #local only (Verner data not modified)
         
         if units == 'cm^2':
-            sigma *= 1e-18
+            sigma = sigma*1e-18
         elif units == 'Mb':
             pass
         if valid_range:
-#             print(self.verner_data['E_max'])
-            return np.where(E <= self.verner_data['E_max'],
+            return np.where(E <= E_max,
                             np.where(E >= self.verner_data['E_th'],
                                     sigma, 0),
                             0)

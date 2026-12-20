@@ -4,7 +4,7 @@ Spectrum Module
 =====================
 .. Note::
    We avoid the cost of running a high resolution spectrum by fitting a polynomial to the input stellar spectrum.
-   Any observed spectrum---such as the FISM2 solar spectrum from the LISIRD database that is the defualt solar spectrum---or
+   Any observed spectrum---such as the FISM2 solar spectrum from the LISIRD database that is the default solar spectrum---or
    realistic simulated XUV spectrum will vary widely in flux and shape across the spectral range, as well as be high resolution,
    making fitting polynomials difficult. If the the spectral qualities can be well approximated by low degree polynomial(s), though,
    it is inexpensive to accurate perform numerical integrations using Gauss-Legendre quadrature. Thus, we use the smoothing and binning
@@ -26,8 +26,9 @@ Spectrum Module
    centered at wavelength :math:`\lambda_0` such that the error over :math:`\lambda\in[\lambda_0-r,\lambda_0+r]`  is less than 
    :math:`\epsilon`. 
 
-   Bin edges are also placed at the ionization energies and K-shell ionization energies of the species present, unless one of the 
-   ionization energies of an existing species is within 2 nm of an existing species' ionization energy.
+   Bin edges are also placed at the ionization energies and inner-shell (K- and L-shell) ionization energies of the species present, unless one of the 
+   ionization energies of an existing species is within 2 nm of an existing species' ionization energy. Inner-shell edges and cross sections 
+   are from `Verner & Yakovlev (1995) <https://ui.adsabs.harvard.edu/abs/1995A%26AS..109..125V/abstract>`_ (as tabulated in CLOUDY's ``phfit.dat``).
 
    The physical effects of smoothing a spectrum are also mitigated by using the above method. 
    Ionizing energy is conserved since the peaks of the spectrum are smoothed and distributed locally---
@@ -57,7 +58,8 @@ This ensures that `F_tot` is truely the total flux over the given range.
    sim = wind_sim()
    sim.load_planet('path/to/planet.csv') 
    
-   # For a scaled solar spectrum, set lisird=True
+   # For a scaled solar spectrum, set lisird=True. The FISM2 spectra stored with Wind-AE are for
+   # date='2009-01-01' (default), '2002-01-01', and '1992-07-30'.
    spec = spectrum(lisird=False,spectrum_file='hd189733',wl_norm=1e-7)
    # Add species for spectrum binning/smoothing
    for name in ['HI','HeI','CI']:

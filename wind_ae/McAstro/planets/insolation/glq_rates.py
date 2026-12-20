@@ -7,7 +7,7 @@ from scipy import integrate, interpolate
 from scipy.signal import savgol_filter
 
 from wind_ae.McAstro.utils import constants as const
-from wind_ae.McAstro.stars.spectrum.lisird import lisird_spectrum
+from wind_ae.McAstro.stars.spectrum.solar import solar_spectrum
 from wind_ae.McAstro.atoms.atomic_species import atomic_species
 
 
@@ -38,7 +38,7 @@ class glq_rates:
         self.mission = mission
         self.date = date
         # Observed spectrum
-        spectrum = lisird_spectrum(mission=mission, date=date, sort_values='wl')
+        spectrum = solar_spectrum(mission=mission, date=date, sort_values='wl')
         self.spectrum = spectrum
         self.data = spectrum.data
         self.data['Phi_wl'] = self.data['F_wl']/(const.hc/self.data['wl'])

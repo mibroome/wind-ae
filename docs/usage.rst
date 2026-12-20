@@ -23,8 +23,8 @@ Because **Wind-AE** runs on the order of seconds to minutes, it can be (and has 
 
 - Multiple atomic species
 - Multiple ionization states of the same species (e.g., simultaneously tracking C I and C II as a linked ionization chain) **[NEW in v2.0]**
-- X-ray physics (secondary ionizations and K-shell ionization cross-sections for relevant metals)
-- Both low and high stellar XUV flux
+- X-ray physics (secondary ionizations and inner-shell (K- and L-shell) photoionization cross sections for metals)
+- Both low and high stellar XUV flux, and FUV photons below 13.6 eV, which can ionize metals down to the base of the simulation (see :meth:`~wind_ae.wrapper.relax_wrapper.wind_simulation.converge_Ys_rmin`) **[NEW in v3.0]**
 - **Heating & Cooling**: Ionization heating, bolometric heating & cooling (negligible in wind), PdV cooling (work done due to expansion of gas), radiative / atomic line cooling (Lyman-:math:`\alpha`; O, C, Fe, Mg, Ca, and Ne lines), recombination cooling, free-free (bremsstrahlung) cooling, and, optionally, self-consistent conductive cooling (see note below).
 
 .. note::

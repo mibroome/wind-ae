@@ -21,7 +21,7 @@ static int npts, nspecies;
 static double *ion_pot;
 static double wndw_lob, wndw_upb, rslv_lob, rslv_upb, norm_lob, norm_upb;
 static double *Phi, *ionization_rate,  *heating_rate;
-static double *last_N, *hc_over_wl, *tau_array, *f_denom, *wPhi_wl, **sigma_wl;
+static double *last_N, *last_Ys, *hc_over_wl, *tau_array, *wPhi_wl, **sigma_wl;
 /* Secondary ionization rate coefficients: R[j*nspecies+m][i]
  * = rate for photoelectron from species j to ionize species m at energy index i.
  * Heap-allocated in load_rate_coeffs() after nspecies and npts are known. */
@@ -32,6 +32,25 @@ static double **R;
  *----------------------------------------------------------------------------*/
 static void calc_gql_rates(double *N, double *Ys, double rho, double k);
 static void load_rate_coeffs(void);
+static double eff_ntot_over_rho(int j, const double *Ys);
+
+/*============================================================================*
+ *! \fn static double eff_ntot_over_rho(int j, const double *Ys)              *
+ *  \brief Total number density (over rho) of the sub-pool of species j.      *
+ *         Same as get_eff_ntot_over_rho() in soe.c: walks the full chain to  *
+ *         the root, multiplying by (1-Ys[ancestor]) at every level.          *
+ *         Independent species return HX[j]/m[j].                             *
+ *----------------------------------------------------------------------------*/
+static double eff_ntot_over_rho(int j, const double *Ys) {
+  double prod = 1.0;
+  int cur = j, root = j;
+  while (parameters.chain_parent[cur] >= 0) {
+    cur   = parameters.chain_parent[cur];
+    prod *= (1.0 - Ys[cur]);
+    root  = cur;
+  }
+  return prod * parameters.HX[root] / parameters.atomic_mass[root];
+}
 
 /*============================================================================*
  *! \fn static void load_rate_coeffs(void)                                   *
@@ -109,7 +128,7 @@ static void load_rate_coeffs(void) {
  *  \brief Initalize all the variables needed for the glq multifrequency algo *
  *----------------------------------------------------------------------------*/
 
-#define BUFSIZE 1024
+#define BUFSIZE 8192 /* room for 2+NSPECIES_MAX columns of %.17e */
 void init_glq(void) {
   int i, j;
   char *line, *tok;
@@ -146,6 +165,7 @@ void init_glq(void) {
       nspecies = atoi(tok);
       ion_pot  = (double*)calloc_1d_array(nspecies, sizeof(double));
       last_N   = (double*)calloc_1d_array(nspecies, sizeof(double));
+      last_Ys  = (double*)calloc_1d_array(nspecies, sizeof(double));
       ionization_rate = (double*)calloc_1d_array(nspecies+nspecies*nspecies, sizeof(double));
       // secondary_ionization_rate = (double*)calloc_1d_array(nspecies, sizeof(double));
       heating_rate = (double*)calloc_1d_array(nspecies, sizeof(double));
@@ -237,7 +257,6 @@ void init_glq(void) {
     }
   hc_over_wl = (double*)calloc_1d_array(npts, sizeof(double));
   tau_array  = (double*)calloc_1d_array(npts, sizeof(double));
-  f_denom  = (double*)calloc_1d_array(npts, sizeof(double));
   wPhi_wl = (double*)calloc_1d_array(npts, sizeof(double));
   Phi = (double*)calloc_1d_array(npts, sizeof(double));
 
@@ -285,10 +304,10 @@ void free_glq(void) {
 
   free_1d_array(ion_pot);
   free_1d_array(last_N);
+  free_1d_array(last_Ys);
   free_1d_array(hc_over_wl);
   free_1d_array(wPhi_wl);
   free_1d_array(tau_array);
-  free_1d_array(f_denom);
   free_1d_array(Phi);
   free_1d_array(ionization_rate);
   free_1d_array(heating_rate);
@@ -460,7 +479,7 @@ void check_spec(char *hline) {
 
 static void calc_gql_rates(double *N, double *Ys, double rho, double k) {
   int i, j, jj, m, recalc = 0;
-  double sigma, tau, f, eta_m, denom;
+  double sigma, tau, eta_m;
   double background_ioniz_frac, E_0;
   double frac_in_ion_tot=0,frac_in_ion_m=0, frac_in_heat, frac_in_excite=0;
   double Ncol, primary_ion_rate_j,n_ion_tot=0, n_tot=0, n_H=0, n_HII=0, n_j=0, n0_m=0;
@@ -468,9 +487,9 @@ static void calc_gql_rates(double *N, double *Ys, double rho, double k) {
   double R_tot;//,frac_in_ion_H,frac_in_ion_He;
 
 
-  /* Check if prior rates can be reused */
+  /* Check if prior rates can be reused (rates depend on both N and Ys) */
   for (j = 0; j < nspecies; j++) {
-    if (N[j] != last_N[j]) {
+    if (N[j] != last_N[j] || Ys[j] != last_Ys[j]) {
       recalc++;
       break;
     }
@@ -493,13 +512,8 @@ static void calc_gql_rates(double *N, double *Ys, double rho, double k) {
   else {
     /* Need total column density across species to calculate background ionization fraction */
     for (j = 0; j < nspecies; j++) {
-      int parent_j = parameters.chain_parent[j];
-      /* Effective sub-pool density (over rho): scale child species by (1-Ys[parent]) */
-      if (parent_j >= 0) {
-        n_j = (1.0 - Ys[parent_j]) * parameters.HX[parent_j]/parameters.atomic_mass[parent_j];
-      } else {
-        n_j = parameters.HX[j]/parameters.atomic_mass[j];
-      }
+      /* Effective sub-pool density (over rho): chain-aware, all ancestors */
+      n_j = eff_ntot_over_rho(j, Ys);
       n_tot     += n_j;
       n_ion_tot += n_j * (1.0 - Ys[j]);
     }
@@ -521,22 +535,10 @@ static void calc_gql_rates(double *N, double *Ys, double rho, double k) {
     /* Calculate Phi */
     for (i = 0; i < npts; i++) {
       tau = 0.;
-      denom = 0.;
       for (j = 0; j < nspecies; j++) {
-        /* Effective absorbing (lower-state) density for this species / rho.
-         * For child species j with parent p: scale by (1-Ys[p]) since the
-         * sub-pool itself is (1-Ys[p])*n_base, and the absorbing fraction
-         * within it is Ys[j], giving Ys[j]*(1-Ys[p])*HX[p]/m[p].
-         * For independent species: Ys[j]*HX[j]/m[j] as before.            */
-        double chain_scale = (parameters.chain_parent[j] >= 0)
-                             ? (1.0 - Ys[parameters.chain_parent[j]])
-                             : 1.0;
         tau   += sigma_wl[i][j]*N[j]*NCOL0;
-        denom += sigma_wl[i][j] * parameters.HX[j]*Ys[j]/parameters.atomic_mass[j]
-                 * chain_scale; //over rho
       }
       tau_array[i] = tau;
-      f_denom[i] = denom; //populating denominator of on-the-spot opacity fraction
       Phi[i] = wPhi_wl[i]*exp(-tau);
     }
       
@@ -551,16 +553,15 @@ static void calc_gql_rates(double *N, double *Ys, double rho, double k) {
 
       for (i = 0; i < npts; i++) {
         background_ioniz_frac = n_ion_tot/n_tot;
+        if (background_ioniz_frac < 0.000){ background_ioniz_frac = 1e-10;} //b/c sometimes Ys>1
         frac_in_excite = (0.4766 * pow(1-pow(background_ioniz_frac,0.2735),1.5221));
-        frac_in_heat = 0.9971 * (1 - pow(1-pow(background_ioniz_frac,0.2663),1.3163)); 
+        frac_in_heat = 0.9971 * (1 - pow(1-pow(background_ioniz_frac,0.2663),1.3163));
         frac_in_ion_tot = 1-frac_in_heat-frac_in_excite;
-        sigma = sigma_wl[i][j];       
-        f = sigma*(parameters.HX[j]*Ys[j]/parameters.atomic_mass[j]) / f_denom[i];
-        //f is fraction of energy into each species per Osterbrock Ch 2.4: f = n0[j]*sigma[j] / sum,j(n0[j]*sigma[j])
-        E_0 = hc_over_wl[i] - ion_pot[j]; //Energy carried by primary photoelectron
+        sigma = sigma_wl[i][j];
         if (sigma == 0) {
-          break;
+          continue; //no absorption at this energy, but there may be at others
         }
+        E_0 = hc_over_wl[i] - ion_pot[j]; //Energy carried by primary photoelectron
       /*Adapted from Mocassin (Shull & Steenberg 1985)*/
        //Their solution for fraction into heat and ionization heating as a function of background ionization frac
        //tends to that solution as E_0 approaches 100 eV. However, there should also be leftover energy for secondary e-
@@ -568,31 +569,26 @@ static void calc_gql_rates(double *N, double *Ys, double rho, double k) {
        //deposited in heat for lower E_0 (see Fig. 3 (Shull & Steenberg 1985)), it is still closer than assuming all
        //energy is deposited in heat, which would overestimate the heating. So, we select an artificial boundary of 40 eV
         // if(k!=1e4){printf("k=%.0f %s %.2feV %.6f\n", k ,parameters.species[j],E_0*6.242e+11,frac_in_heat);}
-        primary_ion_rate_j = parameters.Ftot*sigma*f*Phi[i];
+        /* Photons absorbed by species j per neutral of j: sigma_j*Phi*exp(-tau). Multiplied by n0_j in soe.c this is
+         * n0_j*sigma_j*Phi*exp(-tau) = [n0_j*sigma_j/sum_s(n0_s*sigma_s)] x (total photons absorbed per volume),
+         * so the share of photons absorbed by j (Osterbrock 2.4) is already included -- no extra opacity fraction. */
+        primary_ion_rate_j = parameters.Ftot*sigma*Phi[i];
         if (E_0 > 6.408707e-11){ //Lower limit of x-ray energy range in ergs
-          if (background_ioniz_frac < 0.000){ background_ioniz_frac = 1e-10;} //b/c sometimes Ys>1
           /*fraction of energy of primary electron deposited in heat*/
 
           /*m is the species from whence the electron is emitted to ionize species j*/
           
+          /* Share of the collisional-ionization energy of a photoelectron from j that goes to each target m:
+           * f_ion,m = n0_m R_m(E0_j) / sum_mm n0_mm R_mm(E0_j)  (sum over TARGETS for this source j) */
+          R_tot = 0;
+          for (jj=0; jj<nspecies; jj++){
+            /* chain-aware neutral density of target jj */
+            R_tot += R[nspecies*j+jj][i]*Ys[jj]*eff_ntot_over_rho(jj, Ys);
+          }
           for (m=0;m<nspecies;m++){          
-            R_tot = 0;
-            for (jj=0; jj<nspecies; jj++){
-              /* chain-aware neutral density for species jj */
-              double chain_scale_jj = (parameters.chain_parent[jj] >= 0)
-                                      ? (1.0 - Ys[parameters.chain_parent[jj]])
-                                      : 1.0;
-              R_tot += R[nspecies*jj+m][i]*Ys[jj]
-                       * parameters.HX[jj]/parameters.atomic_mass[jj]
-                       * chain_scale_jj;
-            }
             /* chain-aware absorbing-state density for species m */
-            double chain_scale_m = (parameters.chain_parent[m] >= 0)
-                                   ? (1.0 - Ys[parameters.chain_parent[m]])
-                                   : 1.0;
-            n0_m = Ys[m]*parameters.HX[m]/parameters.atomic_mass[m]
-                   * chain_scale_m; //over rho
-            frac_in_ion_m = R[nspecies*j+m][i]*n0_m/R_tot;
+            n0_m = Ys[m]*eff_ntot_over_rho(m, Ys); //over rho
+            frac_in_ion_m = (R_tot > 0) ? R[nspecies*j+m][i]*n0_m/R_tot : 0.0;
 
             // frac_in_ion_m = R[r_index][e_index+2]*n0_m / R_tot[e_index];
             eta_m = E_0*(frac_in_ion_tot*frac_in_ion_m)/ion_pot[m];
@@ -614,14 +610,14 @@ static void calc_gql_rates(double *N, double *Ys, double rho, double k) {
         // if(k!=1e4){printf("k=%.0f %s %.2feV %.6f\n", k ,parameters.species[j],E_0*6.242e+11,frac_in_heat);}
         // printf("%s ",)
 
-        heating_rate[j] += frac_in_heat*E_0*sigma*f*Phi[i]*parameters.Ftot; 
+        heating_rate[j] += frac_in_heat*E_0*sigma*Phi[i]*parameters.Ftot; 
         // if (k==10){
         //   FILE *fp = fopen("outputs/ion_rates.txt", "a"); // Open for appending
         //   if (fp == NULL) {
         //       perror("Failed to open ion_rates.txt");
         //       exit(1);
         //   }
-        //   fprintf(fp, "%.0f,%d,%.2f,%.6f,%.2e,%.6f,%f\n",k,j,E_0*6.242e+11,frac_in_heat,sigma,f,Phi[i]);
+        //   fprintf(fp, "%.0f,%d,%.2f,%.6f,%.2e,%f\n",k,j,E_0*6.242e+11,frac_in_heat,sigma,Phi[i]);
         //   fclose(fp);
         // }
       }
@@ -631,7 +627,8 @@ static void calc_gql_rates(double *N, double *Ys, double rho, double k) {
 
   /* Save state used for rates for next check */
   for (j = 0; j < nspecies; j++) {
-    last_N[j] = N[j];
+    last_N[j]  = N[j];
+    last_Ys[j] = Ys[j];
   }
 
   return;

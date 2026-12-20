@@ -91,7 +91,7 @@ class metal_class:
         array in inputs/rate_coeffs.inp. Rate coefficients are generated from interpolation 
         over the Dere (2007) table.
         """
-        new_spec = np.genfromtxt(self.wpath+'inputs/spectrum.inp',skip_header=9,delimiter=',')
+        new_spec = np.atleast_2d(np.genfromtxt(self.wpath+'inputs/spectrum.inp',skip_header=9,delimiter=',')) #2D even for a one-node spectrum
         E_wl = new_spec[:,0]
         f = open(self.wpath+'inputs/spectrum.inp','r')
         ff = f.readlines()
@@ -496,7 +496,10 @@ class metal_class:
         # rows.  Integer Z follows the original path exactly.
         Z_lo = int(np.floor(Z))
         Z_hi = int(np.ceil(Z))
-        if Z_lo == Z_hi:  # integer Z — original behaviour
+        if Z < 1:  # grid starts at Z=1, so scale the metals' share of the solar row by Z
+            scale = np.array([1.0 if el in ('H', 'He') else Z for el in unique_els])
+            Z_unique = solar_mass_fracs[0, :]*scale / np.sum(solar_mass_fracs[0, :]*scale)
+        elif Z_lo == Z_hi:  # integer Z — original behaviour
             Z_unique = solar_mass_fracs[Z_lo-1, :] / np.sum(solar_mass_fracs[Z_lo-1, :])
         else:
             frac = Z - Z_lo

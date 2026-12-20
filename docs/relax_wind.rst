@@ -69,6 +69,30 @@ Loading and interacting with wind solutions
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.save_planet
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.easy_output_file
 
+Setting input parameters by name
+------------------------------------------------
+.. versionadded:: 3.0
+
+``set_inputs()`` changes any input parameter by name and rewrites the matching input file,
+so you don't need to know which tuple or index a value lives in. Values are in cgs (``Rmin``
+and ``Rmax`` in units of Rp); ``rho_rmin``, ``T_rmin`` and ``Ncol_sp`` are converted to the
+code's normalized units for you. ``get_input()`` returns current values in the same units,
+and ``get_input()`` with no name lists every settable parameter.
+
+.. code-block:: python
+
+   sim.set_inputs(Rmax=10, T_rmin=1500)            # takes effect on the next run
+   sim.run_wind()
+   sim.set_inputs(Ncol_sp={'HeI': 1e15}, run=True)  # change one species, then run
+   sim.get_input('rho_rmin')                       # g/cm^3
+
+Values only enter the solution on the next ``run_wind()``. Large jumps should still go
+through the ramping functions, and the spectrum and species list are changed with
+``ramp_spectrum()`` and ``add_metals()``/``remove_metals()``.
+
+.. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.set_inputs
+.. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.get_input
+
 Ramping functions
 ------------------------
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.ramp_to
@@ -103,6 +127,10 @@ Heating and Cooling Flags
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.turn_on_conduction
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.turn_off_conduction
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.turn_off_line_cool
+.. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.turn_on_recombo_cool
+.. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.turn_off_recombo_cool
+.. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.turn_on_freefree_cool
+.. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.turn_off_freefree_cool
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.turn_on_molecular_layer
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.turn_off_molecular_layer
 
@@ -115,6 +143,13 @@ Polishing (Converging to self-consistent BCs)
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.converge_mol_atomic_transition
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.ramp_molecular_erfc
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.converge_Ncol_sp
+.. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.converge_Ys_rmin
+
+   .. versionadded:: 3.0
+      Run automatically by ``add_metals()``, ``ramp_spectrum()``, ``ramp_metallicity()``, the recombination and
+      free-free cooling switches, wherever ``converge_Ncol_sp()`` runs, and as the last step of ``polish_bcs()``.
+      Not run by ``ramp_Ftot()``: call it after a large flux change if the spectrum extends below 13.6 eV.
+
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.converge_Rmax
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.integrate_out
 
@@ -138,6 +173,12 @@ Ramping spectrum
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.ramp_spectrum
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.ramp_to_user_spectrum
 .. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.format_user_spectrum
+
+Conference mode
+-------------------------
+.. versionadded:: 3.0
+
+.. automethod:: wind_ae.wrapper.relax_wrapper.wind_simulation.conference_mode
 
 Plotting Aliases
 -------------------------

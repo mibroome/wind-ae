@@ -73,6 +73,7 @@ class wind_simulation:
         self.df = self.df.rename(columns={0:'Z', 1:'Ion', 2:'NS', 3:'I', 4:'Tmin'})
         self.clear = 100*' '+'\n'
         self.try_turning_off = True
+        self._staged_inputs = {} # input tuples written by set_inputs() but not yet run
 #         self.width_factor = 1
 
     # ------------------------------------------------------------------
@@ -155,7 +156,7 @@ class wind_simulation:
             None
 
         """
-        new_spec = np.genfromtxt(self.wpath+'inputs/spectrum.inp',skip_header=9,delimiter=',')
+        new_spec = np.atleast_2d(np.genfromtxt(self.wpath+'inputs/spectrum.inp',skip_header=9,delimiter=',')) #2D even for a one-node spectrum
         E_wl = new_spec[:,0]
         f = open(self.wpath+'inputs/spectrum.inp','r')
         ff = f.readlines()
@@ -257,6 +258,7 @@ class wind_simulation:
         self.inputs.write_flags(*planet.flags_tuple,integrate_out=planet.flags_tuple[0])
         self.inputs.write_additional_params(*planet.add_tuple)
         self.inputs.write_spectrum(*planet.spectrum_tuple)
+        self._staged_inputs = {} # input files now match the loaded solution
         self.generate_rate_coeffs()
         # load planet as guess.inp if not already
         if csv_file != 'inputs/guess.inp':
@@ -300,15 +302,11 @@ class wind_simulation:
 
 
     def load_spectrum(self, generate=False, wl_norm=1e-7, print_warnings=False):
-        """
+        """ 
         Loads a high resolution spectrum and, if generate=True, smooths it, keeping the flux at ionization edges for the species in the current windsoln accurate, and conserving flux locally in the vicinity of spectral peaks. The spectrum specified in the windsoln is the one loaded and smoothed.
         One can change the spectrum using ramp_to_user_spectrum() to ramp to a user-input spectrum or change the wavelength range and integrated flux via ramp_spectrum(). To change the total flux but maintain spectrum shape and range, use ramp_Ftot().
 
-        Note: internal wind_ae code (ramp_spectrum(), ramp_to_user_spectrum()) no
-        longer calls this function itself; it builds any glq_spectrum objects it
-        needs directly, scoped to genuinely multifrequency (non-degenerate) spans.
-        This function remains available for interactively inspecting/plotting the
-        high resolution source spectrum behind the current windsoln.
+        Note: internal wind_ae code (ramp_spectrum(), ramp_to_user_spectrum()) no longer calls this function itself; it builds any glq_spectrum objects it needs directly. This function remains available for interactively inspecting/plotting the high resolution source spectrum behind the current windsoln.
 
         Args:
             generate (bool, optional): If True, generates a new smoothed spectrum stored in inputs/spectrum.inp. Defaults to False.
@@ -414,7 +412,7 @@ class wind_simulation:
     
     
     def easy_output_file(self, outputs=['v', 'T', 'rho'],
-                         output_file=path+'saves/simplified_outputs/output.dat',
+                         output_file='output.dat',
                          comments='', overwrite=False):
         """
         Writes desired solution variables to a csv file that can be easily shared.
@@ -461,6 +459,211 @@ class wind_simulation:
 
 
 
+    # ------------------------------------------------------------------
+    # Setting individual input parameters by name
+    # ------------------------------------------------------------------
+    # name: (tuple attribute in windsoln, index, inputs.write_* function, units)
+    # units: None = value is passed to the input file unchanged;
+    #        'rho', 'T' = cgs value divided by windsoln.scales_dict[units];
+    #        'Ncol' = cgs value divided by the per-species Ncol scale.
+    _INPUT_MAP = {
+        # planet_params.inp
+        'Mp':                ('planet_tuple',  0, 'write_planet_params', None),   # g
+        'Rp':                ('planet_tuple',  1, 'write_planet_params', None),   # cm
+        'Mstar':             ('planet_tuple',  2, 'write_planet_params', None),   # g
+        'semimajor':         ('planet_tuple',  3, 'write_planet_params', None),   # cm
+        'Ftot':              ('planet_tuple',  4, 'write_planet_params', None),   # erg/cm2/s
+        'Lstar':             ('planet_tuple',  5, 'write_planet_params', None),   # erg/s
+        # phys_params.inp
+        'HX':                ('physics_tuple', 0, 'write_physics_params', None),  # mass fractions
+        'molec_adjust':      ('physics_tuple', 2, 'write_physics_params', None),
+        'kappa_opt':         ('physics_tuple', 4, 'write_physics_params', None),  # cm2/g
+        'kappa_IR':          ('physics_tuple', 5, 'write_physics_params', None),  # cm2/g
+        'gamma':             ('physics_tuple', 6, 'write_physics_params', None),
+        # bcs.inp
+        'Rmin':              ('bcs_tuple',     0, 'write_bcs', None),             # Rp
+        'Rmax':              ('bcs_tuple',     1, 'write_bcs', None),             # Rp
+        'rho_rmin':          ('bcs_tuple',     2, 'write_bcs', 'rho'),            # g/cm3
+        'T_rmin':            ('bcs_tuple',     3, 'write_bcs', 'T'),              # K
+        'Ys_rmin':           ('bcs_tuple',     4, 'write_bcs', None),             # neutral fraction
+        'Ncol_sp':           ('bcs_tuple',     5, 'write_bcs', 'Ncol'),           # cm-2
+        'erf_drop':          ('bcs_tuple',     6, 'write_bcs', None),             # normalized (V0)
+        # tech.inp
+        'breezeparam':       ('tech_tuple',    0, 'write_tech', None),
+        'rapidity':          ('tech_tuple',    1, 'write_tech', None),
+        'erfn':              ('tech_tuple',    2, 'write_tech', None),
+        'mach_limit':        ('tech_tuple',    3, 'write_tech', None),
+        # flags.inp
+        'integrate_outward': ('flags_tuple',   0, 'write_flags', None),
+        'tidalforce':        ('flags_tuple',   1, 'write_flags', None),
+        'linecool':          ('flags_tuple',   2, 'write_flags', None),
+        'bolo_heat_cool':    ('flags_tuple',   3, 'write_flags', None),
+        'conduction':        ('flags_tuple',   4, 'write_flags', None),
+        'recombo_cool':      ('flags_tuple',   5, 'write_flags', None),
+        'free_free_cool':    ('flags_tuple',   6, 'write_flags', None),
+        'molec_layer':       ('flags_tuple',   7, 'write_flags', None),
+    }
+    # Inputs that cannot be set by name, and what to use instead
+    _INPUT_REDIRECTS = {
+        'species_list':  "add_metals() or remove_metals()",
+        'atomic_masses': "add_metals() or remove_metals() (masses follow the species)",
+        'spectrum':      "ramp_spectrum() or ramp_to_user_spectrum() (rate coefficients must be regenerated)",
+    }
+    _PER_SPECIES_INPUTS = ('HX', 'Ys_rmin', 'Ncol_sp')
+
+    def _input_scales(self, name):
+        '''Returns the factor(s) that convert the cgs value of input `name` to the
+        value written in the input file (cgs = file value * factor).'''
+        units = self._INPUT_MAP[name][3]
+        if units is None:
+            return 1.0
+        if units == 'Ncol':
+            return np.array([self.windsoln.scales_dict['Ncol_'+sp.replace(' ','')]
+                             for sp in self.windsoln.species_list])
+        return self.windsoln.scales_dict[units]
+
+    def _species_index(self, species):
+        '''Index of `species` in windsoln.species_list. Accepts any format McAstro
+        understands, e.g. 'HeI', 'He I', 'he1'.'''
+        unspaced = [sp.replace(' ','') for sp in self.windsoln.species_list]
+        key = str(species).replace(' ','')
+        if key not in unspaced:
+            try:
+                key = McAtom.formatting_species_list([species])[0].replace(' ','')
+            except Exception:
+                pass
+        if key not in unspaced:
+            raise KeyError(f"Species '{species}' is not in the current solution. "
+                           f"Species present: {unspaced}")
+        return unspaced.index(key)
+
+    def get_input(self, name=None, normalized=False):
+        '''
+        Returns the current value of an input parameter by name, in the same units
+        set_inputs() takes. Values staged with set_inputs() but not yet run are returned
+        in place of the loaded solution's values, since those are what the input files hold.
+
+        Args:
+            name (str or None): Name of the input parameter (e.g., 'Rmax', 'T_rmin', 'Ncol_sp').
+                                If None, returns a dict of all settable inputs.
+            normalized (bool): If True, returns the value as written in the input file
+                               (rho_rmin in units of 1e-15 g/cm3, T_rmin in 1e4 K, Ncol_sp in 1e17 cm-2).
+                               Defaults to False (cgs; radii in Rp).
+
+        Returns:
+            float, np.ndarray or dict: Value(s) of the input parameter(s). Per-species
+                                       inputs (HX, Ys_rmin, Ncol_sp) are arrays in the order of
+                                       sim.windsoln.species_list.
+        '''
+        if name is None:
+            return {n: self.get_input(n, normalized=normalized) for n in self._INPUT_MAP}
+        if name in self._INPUT_REDIRECTS:
+            raise KeyError(f"'{name}' is not a scalar input. Use {self._INPUT_REDIRECTS[name]}.")
+        if name not in self._INPUT_MAP:
+            raise KeyError(f"Unknown input '{name}'. Options: {', '.join(self._INPUT_MAP)}")
+        tup, idx, writer, units = self._INPUT_MAP[name]
+        vals = self._staged_inputs.get(tup, getattr(self.windsoln, tup))
+        val = vals[idx]
+        if name in self._PER_SPECIES_INPUTS or name == 'erf_drop':
+            val = np.array(val, dtype=float)
+        if not normalized:
+            val = val * self._input_scales(name)
+        return val
+
+    def set_inputs(self, run=False, normalized=False, **values):
+        '''
+        Sets one or more input parameters by name and rewrites the corresponding input files.
+        Replaces the pattern of copying a tuple, editing an index, and calling sim.inputs.write_*().
+
+        Example:
+            sim.set_inputs(Rmax=10, T_rmin=1500)              # stage new values in the input files
+            sim.run_wind()
+            sim.set_inputs(Ncol_sp={'HeI': 1e15}, run=True)    # change one species, then run
+
+        Values are cgs, except Rmin and Rmax (units of Rp), Ys_rmin (neutral fraction),
+        HX (mass fractions) and erf_drop (normalized velocity; see sim._erf_velocity()).
+        rho_rmin, T_rmin and Ncol_sp are converted to the code's normalized units for you.
+        Call sim.get_input() to see all settable names and their current values.
+
+        Per-species inputs (HX, Ys_rmin, Ncol_sp) take either a full array in the order of
+        sim.windsoln.species_list, or a dict of only the species to change, e.g. {'HeI': 0.9}.
+
+        Notes:
+            - Values are only applied to the solution on the next run_wind(). If that run fails,
+              sim.windsoln still holds the old values, but the input files keep the new ones.
+            - Several calls before a run accumulate: set_inputs(Rmax=10); set_inputs(T_rmin=1500)
+              keeps both. Staged values are cleared by run_wind() and load_planet().
+            - Large jumps (e.g., in Mp, Ftot, or Rmin) are unlikely to converge from the current
+              guess. Use the ramping functions (ramp_to, ramp_var, ramp_Rmin, etc.) for those.
+            - The spectrum and species list cannot be set here; use ramp_spectrum() and
+              add_metals()/remove_metals(), which also regenerate the rate coefficients.
+
+        Args:
+            run (bool): If True, calls run_wind() after writing the input files. Defaults to False.
+            normalized (bool): If True, values are taken as already in the code's normalized units
+                               (as in sim.windsoln.bcs_tuple) and are not converted. Defaults to False.
+            **values: name=value pairs, e.g. Rmax=10, linecool=0.
+
+        Returns:
+            int or None: run_wind() status code if run=True, else None.
+        '''
+        if not hasattr(self, 'windsoln'):
+            raise RuntimeError("No solution loaded. Call sim.load_planet() first.")
+        new_tuples = {}
+        for name, val in values.items():
+            if name in self._INPUT_REDIRECTS:
+                raise KeyError(f"'{name}' cannot be set with set_inputs(). Use {self._INPUT_REDIRECTS[name]}.")
+            if name not in self._INPUT_MAP:
+                raise KeyError(f"Unknown input '{name}'. Options: {', '.join(self._INPUT_MAP)}")
+            tup, idx, writer, units = self._INPUT_MAP[name]
+            if tup not in new_tuples:
+                current = self._staged_inputs.get(tup, getattr(self.windsoln, tup))
+                new_tuples[tup] = list(current)
+            scale = 1.0 if normalized else self._input_scales(name)
+
+            if name in self._PER_SPECIES_INPUTS:
+                arr = np.array(new_tuples[tup][idx], dtype=float).copy()
+                nspecies = len(self.windsoln.species_list)
+                if isinstance(val, dict):
+                    for sp, v in val.items():
+                        j = self._species_index(sp)
+                        arr[j] = v / (scale[j] if np.ndim(scale) else scale)
+                else:
+                    val = np.atleast_1d(np.asarray(val, dtype=float))
+                    if len(val) != nspecies:
+                        raise ValueError(f"{name} needs {nspecies} values (one per species in "
+                                         f"{self.windsoln.species_list}), got {len(val)}. "
+                                         "Pass a dict, e.g. {'HeI': value}, to change only some species.")
+                    arr = val / scale
+                new_tuples[tup][idx] = arr
+            elif name == 'erf_drop':
+                val = np.asarray(val, dtype=float)
+                if val.shape != (2,):
+                    raise ValueError("erf_drop needs 2 values.")
+                new_tuples[tup][idx] = val
+            else:
+                if np.ndim(val) != 0:
+                    raise ValueError(f"{name} takes a single value, got {val}.")
+                new_tuples[tup][idx] = float(val) / scale
+
+        if 'physics_tuple' in new_tuples and 'HX' in values:
+            total = np.sum(new_tuples['physics_tuple'][0])
+            if abs(total - 1) > 1e-6:
+                print(f"WARNING: Mass fractions (HX) sum to {total:.6f}, not 1.")
+
+        writers = {tup: writer for tup, _, writer, _ in self._INPUT_MAP.values()}
+        for tup, vals in new_tuples.items():
+            writer = getattr(self.inputs, writers[tup])
+            if tup == 'flags_tuple':
+                writer(*vals, integrate_out=bool(vals[0]))
+            else:
+                writer(*vals)
+            self._staged_inputs[tup] = vals
+
+        if run:
+            return self.run_wind()
+        return None
+
     def run_wind(self, expedite=False, calc_postfacto=True, verbose=False, retry=False):
         """
         Runs the C relaxation code. If successful, returns 0, saves solution in saves/windsoln.csv, and copies this solution to be the next guess in inputs/guess.inp.
@@ -479,17 +682,28 @@ class wind_simulation:
                 2 - Error in copying saves/windsoln.csv to inputs/guess.inp (rare).
                 3 - Analysis error when executing wind_solution() to load current solution into windsoln object.
         """
+        # Values staged with set_inputs() are now in the input files and are used by this run;
+        # afterwards windsoln (success) or the caller's own writes are the reference again.
+        staged_flags = self._staged_inputs.get('flags_tuple')
+        self._staged_inputs = {}
         # Run wind relaxation code
         if expedite == True: #do not integrate out, else use default of loaded solution
-            self.inputs.write_flags(*self.windsoln.flags_tuple,integrate_out=False)
+            flags = staged_flags if staged_flags is not None else self.windsoln.flags_tuple
+            self.inputs.write_flags(*flags,integrate_out=False)
         sub = Popen(self.path+'bin/relaxed_ae',cwd=self.workdir, stdout=PIPE, stderr=PIPE,bufsize=1, universal_newlines=True) 
         output, error_output = sub.communicate()
-        if error_output:
+        if error_output or sub.returncode != 0:
             if verbose is True:
                 print(output)
                 print(error_output)
-            if error_output[0:55] == 'Numerical Recipes run-time error...\nstep size underflow':
-                self.load_planet(self.workdir+'saves/windsoln.csv',calc_postfacto=calc_postfacto,expedite=expedite)
+            if ('bsstep' in error_output) or ('odeint' in error_output):
+                # odeint/bsstep are only called by integrate_ode() (src/intode.c), i.e., ONLY the outward
+                # integration past the sonic point. Relaxation (solvde) and all other failures return 1 below.
+                # The C code saves the converged relaxation solution before integrating outward (src/main.c).
+                self.load_planet(self.wpath+'saves/windsoln.csv',calc_postfacto=calc_postfacto,
+                                 print_atmo=False,print_warnings=False)
+                # keep outward integration on so callers can retry (e.g., after raising Ncol_sp)
+                self.inputs.write_flags(*self.windsoln.flags_tuple,integrate_out=True)
                 return 4
             else:
                 return 1
@@ -512,6 +726,7 @@ class wind_simulation:
                     self._normal_print("Retry triggered")
                     self.converge_mol_atomic_transition(_called_in_ramp_bcs=True)
                     self.converge_Ncol_sp(expedite=False)
+                    self.converge_Ys_rmin(quiet=True)
                     return self.run_wind(retry=True)
                 else:
                     self._normal_print("Failed on retry to fix analysis errors")
@@ -602,7 +817,7 @@ class wind_simulation:
             self.ramp_class = "system"
             target_planet_tuple = np.array([system.Mp,system.Rp,system.Mstar,system.semimajor,system.Ftot,system.Lstar])
             individual_ramp = True
-            if sum((target_planet_tuple - np.array(self.windsoln.planet_tuple))/target_planet_tuple) < 0.1:
+            if np.sum(np.abs((target_planet_tuple - np.array(self.windsoln.planet_tuple))/target_planet_tuple)) < 0.1:
                 if self.direct_solve(system) == 0:
                     individual_ramp = False
                     self._normal_print("Direct solve successful. No ramping needed. Proceeding...")
@@ -621,21 +836,27 @@ class wind_simulation:
                 result = self.ramp_grav(system, converge_bcs=intermediate_converge_bcs,
                                     make_plot=make_plot, expedite=True,static_bcs=static_bcs,
                                     integrate_out=False,verbose=verbose)
-                fail = result 
-                
+                if result != 0: #keep an earlier polish failure (5) unless this step failed
+                    fail = result
+
                 if (fail != 0) and (fail != 5):
-                    return fail            
-                    
+                    return fail
+
                 # Ramps Mstar and semimajor simultaneously, ~constant Hill radius
                 result = self.ramp_star(system, converge_bcs=intermediate_converge_bcs,
                                     make_plot=make_plot, expedite=True,static_bcs=static_bcs,
                                     integrate_out=False,verbose=verbose)
-                fail = result
+                if result != 0:
+                    fail = result
 
         if final_polish == True:
-            self.polish_bcs(integrate_out,static_bcs)            
+            polish = self.polish_bcs(integrate_out,static_bcs)
+            if fail in (0, 5): #final polish status supersedes intermediate polish status
+                fail = polish
         elif (integrate_out == True) & (final_polish == False):
-            self.converge_Rmax()
+            rmax = self.converge_Rmax()
+            if (fail == 0) and (rmax != 0):
+                fail = rmax
 
         return fail
 
@@ -804,6 +1025,7 @@ class wind_simulation:
                     self.ramp_base_bcs(static_bcs=static_bcs,tolerance=0.05)
                     self.converge_mol_atomic_transition()
                     self.converge_Ncol_sp(expedite=True,quiet=True)
+                    self.converge_Ys_rmin(quiet=True)
             elif result == 2:
                 self._normal_print("\nFailed to copy. Not good.")
                 return 2
@@ -881,6 +1103,8 @@ class wind_simulation:
         if integrate_out == True:
             self.inputs.write_flags(*self.windsoln.flags_tuple,integrate_out) 
         result = self.run_wind(verbose=verbose,calc_postfacto=False)
+        # if (result == 0):
+            # result =  #e.g., a new Ftot changes base ionization
 
         if result == 0:
             if converge_bcs:
@@ -1435,6 +1659,7 @@ class wind_simulation:
                         # self._raster_print("  ...Intermediate ramping BCs activated (Instance {count:.0f}).\n")
                         print("\n  ...Intermediate ramping BCs activated.")
                     self.converge_Ncol_sp(expedite=True,quiet=True)
+                    self.converge_Ys_rmin(quiet=True)
                     self.ramp_base_bcs(static_bcs=static_bcs,tolerance=0.05) 
                     self.converge_mol_atomic_transition()
             elif result == 2:
@@ -1615,6 +1840,7 @@ class wind_simulation:
                    integrate_out=True, converge_Ncol_sp=True):
         """
         Adds NEW metals to existing solutions. To ramp mass fractions or metallicity of species already in the solution, use ramp_metallicity(). Skips adding if species is already present. This function will converge to a self-consistent Ncol_sp for each species at the final step if converge_Ncol_sp=True.
+        On success, also sets the base neutral fractions of species ionized at the base to their self-consistent photoionization equilibrium value (see converge_Ys_rmin()).
 
         Args:
             desired_species_list (list of str): List of all species desired in the solution. Give element + ionization state (e.g., 'HI', 'h1', 'h I' for neutral hydrogen).
@@ -1626,9 +1852,10 @@ class wind_simulation:
 
         Returns:
             int: Status code. 0 for success, other values for failure modes.
+            
         """
         self.metals = metal_class(self.windsoln, workdir=self.workdir)
-        
+
         desired_species = desired_species_list
         McAtom.formatting_species_list(desired_species)
         #check whether these species are in the Verner list in McAstro
@@ -1705,9 +1932,9 @@ class wind_simulation:
                 self.inputs.write_physics_params(step_mfs,
                                                 *self.windsoln.physics_tuple[1:])
                 # self._normal_print('------%.5e-------'%abs(np.mean((goal_mfs - self.windsoln.HX)/goal_mfs)))
-                while abs(np.mean((goal_mfs - self.windsoln.HX)/goal_mfs)) > 1e-4:
+                while np.max(np.abs((goal_mfs - self.windsoln.HX)/goal_mfs)) > 1e-4:
                     failed = 0
-                    self._raster_print(f'Avg. fractional difference from goal: {abs(np.mean((goal_mfs - self.windsoln.HX)/goal_mfs)):.3f}')
+                    self._raster_print(f'Max. fractional difference from goal: {np.max(np.abs((goal_mfs - self.windsoln.HX)/goal_mfs)):.3f}')
                     while self.run_wind(expedite=True,calc_postfacto=False) != 0:
                         failed += 1
                         delta_mfs /= 2
@@ -1746,7 +1973,8 @@ class wind_simulation:
                     if self.converge_Rmax(final_converge_Ncol=False) != 0:
                         return 4
                     else:
-                        return 0
+                        result = self.converge_Ys_rmin(quiet=True)
+                        return result
                 if converge_Ncol_sp==False:
                     self.inputs.write_flags(*self.windsoln.flags_tuple,
                                             integrate_out=True)
@@ -1754,14 +1982,18 @@ class wind_simulation:
                     if self.run_wind(calc_postfacto=False) != 0:
                         return 4
                     else:
-                        return 0
+                        result = self.converge_Ys_rmin(quiet=True)
+                        return result
             else:
                 if converge_Ncol_sp==True:
                     self._normal_print("Successfully ramped mass fracs. Converging Ncol_sp, but not integrating out...")
-                    return self.converge_Ncol_sp()
+                    self.converge_Ncol_sp()
+                    result = self.converge_Ys_rmin(quiet=True)
+                    return result
                 else:
                     self._raster_print("Successfully ramped mass fractions.")
-                    return 0
+                    result = self.converge_Ys_rmin(quiet=True)
+                    return result
         else:
             self._normal_print("\nFailed to add new species. That shouldn't have happened. Try polishing solution before adding metals.")
             return 1
@@ -1821,6 +2053,10 @@ class wind_simulation:
         else:
             self.static_bcs = static_bcs
         goal_Z = Z
+        if goal_Z >= 10:
+            if int(self.windsoln.flags_tuple[6]) == 1:
+                self._normal_print("WARNING: Free-free and recombination cooling are on. These scale strongly with metallicity, ramping metals may be more expensive and may fail.\n"
+                                "         If it fails, try turn_off_[freefree/recombo]_cool(), then ramp metals, then turn_on_[freefree/recombo]_cool().")
         if goal_Z >= 100:
             self._normal_print("Note: For high metallicities, consider increasing mean molecular weight (molec_adjust).")
             # self._normal_print("\n")
@@ -1856,7 +2092,9 @@ class wind_simulation:
                     return self.converge_Rmax()
                 elif (integrate_out == False) & (converge_Ncol_sp==True):
                     print("  Attempting to converge Ncol_sp...")
-                    return self.converge_Ncol_sp(expedite=False,quiet=True)
+                    self.converge_Ncol_sp(expedite=False,quiet=True)
+                    result = self.converge_Ys_rmin(quiet=True)
+                    return result
                 elif converge_Ncol_sp == False:
                     print("Note: Ncol_sp has not been converged to self-consistency.")
                     return 0
@@ -1864,7 +2102,7 @@ class wind_simulation:
                 self._raster_print(' Taking smaller steps...')
                 percent = 0.2
                 delta = np.copy(goal_mass_fracs - self.windsoln.HX )
-                while abs(sum((goal_mass_fracs - self.windsoln.HX)/self.windsoln.HX)) > 1e-6:               
+                while np.max(np.abs((goal_mass_fracs - self.windsoln.HX)/self.windsoln.HX)) > 1e-4: #each step covers 20% of the gap, so ~40 steps to 1e-4               
                     # Refresh delta each iteration so it stays current with HX,
                     # then clamp to the remaining gap so we never overshoot.
                     delta = goal_mass_fracs - self.windsoln.HX
@@ -1901,6 +2139,14 @@ class wind_simulation:
         else: 
             start_Z = self.windsoln.current_metallicity()
             print("Starting metallicity: %d xSolar"%start_Z)
+            #Guess for Ncol_sp during the ramp: the loaded solution's (ideally self-consistent) Ncol_sp,
+            #scaled by each species' change in number fraction. Keeps Ncol_sp near self-consistency,
+            #so the final converge_Ncol_sp starts close to its goal.
+            ratio0 = self.windsoln.HX/self.windsoln.atomic_masses
+            start_nfs = ratio0/sum(ratio0)
+            start_Ncol = np.array(self.windsoln.Ncol_sp, dtype=float)
+            def Ncol_guess(nfs):
+                return start_Ncol*nfs/start_nfs
             #Ramping in metallicity space 
             #Trying to jump directly to goal metallicity
             current_Z = start_Z
@@ -1910,7 +2156,7 @@ class wind_simulation:
             ratio = step_mfs/self.windsoln.atomic_masses
             step_nfs = ratio/sum(ratio) #number fractions
             self.inputs.write_bcs(*self.windsoln.bcs_tuple[:-2],
-                                    0.8*step_nfs, #an arbitrary value that works well for ramping
+                                    Ncol_guess(step_nfs),
                                     self.windsoln.bcs_tuple[-1])
             self.inputs.write_physics_params(step_mfs,self.windsoln.species_list,
                                                 self.windsoln.molec_adjust,
@@ -1918,11 +2164,13 @@ class wind_simulation:
                                                 kappa_IR=self.windsoln.kappa_IR)
             if self.run_wind(expedite=True,calc_postfacto=False) != 0:
                 self._normal_print("Failed to ramp directly, taking 10Z steps.")
+                #Restore the current composition, so the Ncol_sp-only run below does not repeat the failed jump
+                self.inputs.write_physics_params(*self.windsoln.physics_tuple)
 
             #If fails, ramp in smaller steps
             current_Z = self.windsoln.current_metallicity()
             step_Z = current_Z
-            while (1-current_Z/goal_Z) > 1e-5:
+            while abs(1-current_Z/goal_Z) > 1e-5:
                 if abs(goal_Z - current_Z) >= 10:
                     if goal_Z > current_Z:
                         step_Z += 10
@@ -1935,7 +2183,7 @@ class wind_simulation:
                 ratio = step_mfs/self.windsoln.atomic_masses
                 step_nfs = ratio/sum(ratio) #number fractions
                 self.inputs.write_bcs(*self.windsoln.bcs_tuple[:-2],
-                                     0.8*step_nfs, #an arbitrary value that works well for ramping
+                                     Ncol_guess(step_nfs),
                                      self.windsoln.bcs_tuple[-1])
                 self.run_wind(expedite=True,calc_postfacto=False)
                 
@@ -1966,7 +2214,9 @@ class wind_simulation:
                 return self.converge_Rmax()
             elif (integrate_out == False) & (converge_Ncol_sp==True):
                 self._normal_print("  Attempting to converge Ncol_sp...")
-                return self.converge_Ncol_sp(expedite=False,quiet=True)
+                self.converge_Ncol_sp(expedite=False,quiet=True)
+                result = self.converge_Ys_rmin(quiet=True)
+                return result
             elif converge_Ncol_sp == False:
                 self._normal_print("  Note: Ncol_sp has not been converged to self-consistency.")
                 return 0
@@ -1978,7 +2228,7 @@ class wind_simulation:
 #in the model))
     def polish_bcs(self, converge_Rmax=True, static_bcs=None, user_override_press=False,base_press=1,bolo_on=True,add_conduction=False):
         """
-        Polishes upper and lower boundary conditions to self-consistency.
+        Polishes upper and lower boundary conditions to self-consistency. The last step sets the base neutral fractions of species ionized at the base (converge_Ys_rmin()), since these shift when Rmax and Ncol_sp change.
 
         Args:
             converge_Rmax (bool, optional): If True, converges Rmax (more costly). Defaults to True.
@@ -1999,7 +2249,10 @@ class wind_simulation:
         self.ramp_base_bcs(static_bcs=static_bcs,polish=True,base_press=base_press,user_override_press=user_override_press) 
         goal_bcs = self.find_base_bcs(user_override_press=user_override_press,base_press=base_press)
         curr_bcs = np.array(self.windsoln.bcs_tuple[:4])   
-        avg_diff = sum(np.array((abs(curr_bcs-goal_bcs)/goal_bcs)[[0,2,3]]))
+        #With bolometric heating/cooling off, the T_rmin "goal" is just the average of the current base T
+        #(see ramp_base_bcs), so only Rmin and rho_rmin are checked
+        check_idx = [0,2,3] if self.windsoln.bolo_heat_cool != 0 else [0,2]
+        avg_diff = sum(np.array((abs(curr_bcs-goal_bcs)/goal_bcs)[check_idx]))
 
         #Checking that the molecular to atomic transition is occuring at the correct radius
         #--------------
@@ -2060,26 +2313,24 @@ class wind_simulation:
             Ncol = self.converge_Ncol_sp()
             rcori_str = ''
                     
+        #Base neutral fractions last: their photoionization equilibrium shifts with Rmax and Ncol_sp
+        Ys = self.converge_Ys_rmin(quiet=True)
+
         warn = ''
         bc_result = 'Success'
         iso_result = 'Success'
         ncol_result = 'Success'
-        warn2=f'''-\nPolishing boundary conditions:\n   Base boundary conditions:           %s\n   Molec. to atomic transition:        %s\n   Self-consist. Ncol at sonic point:  %s'''+rcori_str
+        ys_result = 'Success'
+        warn2=f'''-\nPolishing boundary conditions:\n   Base boundary conditions:           %s\n   Molec. to atomic transition:        %s\n   Self-consist. Ncol at sonic point:  %s'''+rcori_str+'''\n   Base neutral fractions (Ys_rmin):   %s'''
         fails = 0
         if avg_diff > 1e-2:
             fails += 1
             warn += ' base boundary conditions (ramp_base_bcs),'
-            if static_bcs==False and self.windsoln.bolo_heat_cool != 0:
-                bc_result = 'Failed'
-            elif static_bcs==True:
-                bc_result = 'Held const.'
+            bc_result = 'Held const.' if static_bcs else 'Failed' #label always matches the fail count
         if isotherm == 1 or (self.windsoln.bolo_heat_cool > 0.0 and self.windsoln.bolo_heat_cool < 1.0):
             fails += 1
             warn += ' bolometric heating/cooling & molecular layer (converge_mol_atomic_transition),'
             iso_result = 'Failed'
-        # else:
-        #     self.converge_mol_atomic_transition(polish=True) #run again to ensure polished
-        #     self.integrate_out(quiet=True)
         if Ncol != 0:
             fails += 1
             warn += ' Ncol at sonic point (converge_Ncol_sp),'
@@ -2091,6 +2342,10 @@ class wind_simulation:
                 rcori_result = 'Failed'
         except NameError:
             warn += ''
+        if Ys not in (0, 4):
+            fails += 1
+            warn += ' base neutral fractions (converge_Ys_rmin)'
+            ys_result = 'Failed'
             
        
         if (len(warn)>0) and (warn[-1] == ','):
@@ -2103,9 +2358,9 @@ class wind_simulation:
             return 0
         else:
             if converge_Rmax == True:
-                self._normal_print(warn2 %(bc_result,iso_result,ncol_result,rcori_result))
+                self._normal_print(warn2 %(bc_result,iso_result,ncol_result,rcori_result,ys_result))
             else:
-                self._normal_print(warn2 %(bc_result,iso_result,ncol_result))
+                self._normal_print(warn2 %(bc_result,iso_result,ncol_result,ys_result))
             return 5
         
 
@@ -2192,19 +2447,15 @@ class wind_simulation:
 #                 heat,cool = self.quick_calc_heat_cool()
             if len(np.where(-cool[:20]<heat[:20])[0]) > 3:
                 out_str = f"  NOTE: Photoionization heating dominates down to base of sim ({self.windsoln.Rmin:.3f} Rp).\n       | Molecular layer still turned off. Max error in dM/dt ~ 10%. \n       | See documentation for workaround."
-                self._normal_print(out_str)
+                if _called_in_ramp_bcs == False:
+                    self._normal_print(out_str)
                 return 0
             
             if (self.windsoln.bolo_heat_cool == 0):
-                result_on = self.turn_on_molecular_layer()
+                result_on = self.turn_on_molecular_layer(_called_in_polish=polish)
                 return result_on
             else:
                 return 0
-            
-            # return 0
-            # if (self.windsoln.molec_adjust <= 0) and (molec_adjust_on == True):
-            #     # print("triggered in molec_on")
-            #     return self.turn_on_molec_adjust(_called_indep=False)
         else:
             return 0
         
@@ -2327,7 +2578,7 @@ class wind_simulation:
         
         if molec_adjust is not None:
             self._raster_print(f"  Setting molec_adjust to {molec_adjust:.2f}")
-            self.ramp_molec_adjust(molec_adjust,_called_indep=False,converge_final=False)
+            self.ramp_molec_adjust(molec_adjust)
         else:
             molec_adjust = self.windsoln.molec_adjust
 
@@ -2455,7 +2706,7 @@ class wind_simulation:
             G = const.G
             kB = const.kB
             denom = (7/2)*(kB*T_eff/mu) * ( 1 - (2*Kappa_opt/Kappa_IR + 1/2)**0.25 ) + G*self.windsoln.Mp/Rp
-            R_IR = G*self.windsoln.Mp / denom
+            R_IR = G*seljjuf.windsoln.Mp / denom
             Kappa_term =  (2*Kappa_opt/Kappa_IR+1/2)**(-6/8)/Kappa_opt
             rho_IR = np.sqrt( mu*G*self.windsoln.Mp / (8*Rp**3 * kB*T_eff) ) * Kappa_term
         else:
@@ -2503,6 +2754,7 @@ class wind_simulation:
                     if attempt > 6:
                         self._normal_print("Failed to integrate outwards even after raising Ncol. Suspicious.")
                         self.converge_Ncol_sp()
+                        self.converge_Ys_rmin(quiet=True)
                         return 1
                     out = self.run_wind(calc_postfacto=False)
                 else:
@@ -2550,18 +2802,23 @@ class wind_simulation:
                 self._normal_print('\nERROR: Failed to even get relax code to run')
                 return 1
             self.windsoln.calc_Coriolis()
+        ys_result = 0
         if final_converge_Ncol == True:
-            result = self.converge_Ncol_sp(expedite=False,integrate_out=True)
-            if result == 0:
+            ncol = self.converge_Ncol_sp(expedite=False,integrate_out=True)
+            ys_result = self.converge_Ys_rmin(quiet=True)
+            if ys_result not in (0, 4):
+                #Rmax and Ncol_sp are still converged, so finish integrating out below before returning
+                self._normal_print(f"Converged Rmax to {self.windsoln.Rmax:.6f}, but failed to converge base neutral fractions (converge_Ys_rmin returned {ys_result}).")
+            elif ncol == 0:
                 self._normal_print(f"Successfully converged Rmax to {self.windsoln.Rmax:.6f} (Ncol also converged).")
-            if result == 3:
+            elif ncol == 3:
                 self._normal_print(f"Successfully converged Rmax to {self.windsoln.Rmax:.6f} (To preserve outward integration, Ncol was slightly increased => Mdot error < ~10%).")
         else:
             self._normal_print(f"Successfully converged Rmax to {self.windsoln.Rmax:.6f}. It is recommended to run converge_Ncol_sp(integrate_out=True) as Ncol will have updated.")
         self.windsoln.add_user_vars()
         # self.inputs.write_flags(*self.windsoln.flags_tuple,integrate_out=True)
         self.integrate_out(quiet=True)
-        return 0
+        return ys_result if ys_result not in (0, 4) else 0
     
 
     def converge_Ncol_sp(self,expedite=False,integrate_out=False,quiet=False):
@@ -2579,6 +2836,9 @@ class wind_simulation:
                                                    than self-consistent.
             quiet - bool; default = False. Prints warnings about Ncol_sp being only estimates if
                                             integrate_out = False.
+        Returns:
+            int: 0 success; 1 relaxation failure; 2 failed to step to goal Ncol_sp; 3 integrated out
+                 with Ncol_sp raised above goal; 4 outward integration still failing after raising Ncol_sp.
         """
         scale = self.windsoln.scales_dict['Ncol_HI'] #scales the same across species
         #self-consistent Ncol finder
@@ -2594,12 +2854,12 @@ class wind_simulation:
             
         #needs large convergence condition, otherwise will iterate indefinitely
         niter = 0 #a check
-        while np.abs(np.mean((Ncol_goal-Ncol_current)/Ncol_goal)) > 0.08:
+        while np.mean(np.abs((Ncol_goal-Ncol_current)/Ncol_goal)) > 0.08: #mean |rel. diff| so species can't cancel
             niter += 1
             if niter > 10:
                 self._normal_print(f'Too many iterations (current average diff {avg:.2e}).')
                 return 1
-            avg = np.abs(np.mean((Ncol_goal-Ncol_current)/Ncol_goal))
+            avg = np.mean(np.abs((Ncol_goal-Ncol_current)/Ncol_goal))
             self._raster_print(f'  ...Ramping Ncol Iter {niter:d}: Current average diff {avg:.2e}')            
             self.windsoln.bcs_tuple[5][:] = Ncol_goal  
             self.inputs.write_bcs(*self.windsoln.bcs_tuple)
@@ -2618,22 +2878,25 @@ class wind_simulation:
                         self.inputs.write_flags(*self.windsoln.flags_tuple,integrate_out=True)
                         self.inputs.write_bcs(*self.windsoln.bcs_tuple[:-2],
                                              Ncol_goal*1.1,
-                                             self.windsoln.bcs_tuple[:-1])
+                                             self.windsoln.bcs_tuple[-1])
                         fail = 0 
                         result = self.run_wind(expedite=False,calc_postfacto=False)
-                        while result==4:
+                        while (result==4) and (fail < 10):
                             fail+=1
                             self._raster_print(f"  ...Attempting to integrate out. Ncol_sp x{(1+(fail+1)/10):.1f}")
                             self.inputs.write_bcs(*self.windsoln.bcs_tuple[:-2],
-                                                  Ncol_goal*1+(fail+1)/10,
-                                                  self.windsoln.bcs_tuple[:-1])
+                                                  Ncol_goal*(1+(fail+1)/10),
+                                                  self.windsoln.bcs_tuple[-1])
                             result = self.run_wind(expedite=False,calc_postfacto=False)
                         if result == 0:
                             if fail == 0:
                                 return 0  
                             if fail > 0:
-                                self._raster_print(f"  Successfully integrated out w/ Ncol_sp = {(1+(fail)/10):.1f} x goal Ncol_sp. Error in Mdot < ~10%.\n")
+                                self._raster_print(f"  Successfully integrated out w/ Ncol_sp = {(1+(fail+1)/10):.1f} x goal Ncol_sp. Error in Mdot < ~10%.\n")
                                 return 3
+                        else:
+                            self._normal_print("  Failed to integrate outward after raising Ncol_sp.")
+                            return 4 if result == 4 else 1
                 else:
                     delta = (Ncol_goal - Ncol_current)/(2*fail)
                     Ncol_step = Ncol_current + delta
@@ -2651,7 +2914,7 @@ class wind_simulation:
             Ncol_current = np.copy(self.windsoln.Ncol_sp)
 
         Ncol_current,Ncol_goal = self.find_self_consistent_Ncol(warning=False) 
-        avg = np.abs(np.mean((Ncol_goal-Ncol_current)/Ncol_goal))
+        avg = np.mean(np.abs((Ncol_goal-Ncol_current)/Ncol_goal))
         if quiet == False:
             self._raster_print(f' Success! Average Ncol difference: {avg:.2e}')
 
@@ -2697,8 +2960,10 @@ class wind_simulation:
         scale = self.windsoln.scales_dict['Ncol_HI'] #scales the same across species
         goals = np.zeros(self.windsoln.nspecies)
         currents = np.zeros(self.windsoln.nspecies)
-        sonic_index = np.searchsorted(self.windsoln.soln_norm['r'],
-                                      self.windsoln.R_sp)
+        # R_sp = Rmin + z can round to just past the last grid point when the domain ends at the
+        # sonic point (no outward integration), so clip to the last index
+        sonic_index = min(np.searchsorted(self.windsoln.soln_norm['r'], self.windsoln.R_sp),
+                          len(self.windsoln.soln_norm['r'])-1)
         for j,sp_name in enumerate(self.windsoln.species_list):
             sp_name = sp_name.replace(' ','')
             # Cascade-aware neutral density: for a chain child (e.g. CII with
@@ -2729,125 +2994,6 @@ class wind_simulation:
         if self.windsoln.flags_tuple[-1] == 1:
             return currents, goals 
         
-        
-        
-#     def converge_mol_atomic_transition(self,width_factor=0.,return_idx=False,_called_in_ramp_bcs=False,polish=False):
-#         """
-#         Ramps the complementary error function that governs the transition from the molecular to atomic regions in the atmosphere.
-
-#         Criterion for transition: when photoionization heating begins to dominate over the PdV cooling and a wind will launch.
-#         Below the wind, for an average planet, molecules have not photodissociated so mu should be mean molecular weight instead of mean atomic weight and the erf enforces this. Molecular opacities mean that bolometric heating and cooling dominate the energy budget and create an isotherm in the molecular region below the wind. In the optically thin atomic wind, bolometric heating and cooling are negligible, so the erf also enforces the drop off of bolometric heating and cooling.
-
-#         If a user needs to call this function for some reason, width_factor is the only argument they should need to change. For numerical or physical reasons it may be necessary for the transition to occur over more than 1 scaleheight. In this case, increase width_factor.
-
-#         Args:
-#             width_factor (float, optional): Factor to adjust the width in scaleheights of the transition region. Defaults to 0.
-#             return_idx (bool, optional): If True, returns radial index of transition point. Defaults to False.
-#             _called_in_ramp_bcs (bool, optional): Set True if called within ramp_base_bcs to avoid recursion issues. Defaults to False.
-#             polish (bool, optional): If True, computes full postfacto heat_ion & cool_PdV for more accurate transition point. Defaults to False.
-
-#         Returns:
-#             int or tuple: Index of transition if return_idx is True, otherwise status code.
-#         """
-#         if (self.windsoln.bolo_heat_cool == 0) and (polish==False):
-#             return
-#         if (polish==False) and (self.skip==True):
-#             return
-        
-#         #loading last working solution to do this
-#         self.load_planet(self.wpath+'saves/windsoln.csv',calc_postfacto=False,
-#                          print_atmo=False,print_warnings=False)
-#         v_drop,rate = self._erf_velocity(_called_in_ramp_bcs=_called_in_ramp_bcs,
-#                                         polish=polish,
-#                                         width_factor=width_factor) 
-       
-#         diffs = np.array([abs(v_drop-self.windsoln.erf_drop[0])/v_drop,
-#                          abs(rate-self.windsoln.erf_drop[1])/rate])
-#         if any(diffs) > 1e-5:
-#             current_erfs =  np.array([self.windsoln.erf_drop[0],self.windsoln.erf_drop[1]])
-#             goal_erfs    = np.array([v_drop,rate])
-#             try_smoothing = True
-#             fail = 0
-#             smaller_delta=np.array([0,0])
-#             if (self.windsoln.bolo_heat_cool == 1):
-#                 if (self.skip == False) or (polish == True):
-#                     while np.mean(abs(goal_erfs - current_erfs)/goal_erfs) > 1e-5:
-#                         delta = goal_erfs - current_erfs
-#                         if fail > 0: #take smaller stepsizes to goal
-#                             if abs(sum(delta)) < abs(sum(smaller_delta)):
-#                                 smaller_delta = delta
-#                             self.inputs.write_bcs(*self.windsoln.bcs_tuple[:6],
-#                                                   current_erfs+smaller_delta)
-#                         else:
-#                             self.inputs.write_bcs(*self.windsoln.bcs_tuple[:6],
-#                                                   current_erfs+delta)
-                        
-#                         fail = 0
-#                         while self.run_wind(expedite=True,calc_postfacto=False) != 0:
-#                             fail += 1
-#                             limit = 10
-#                             if self.windsoln.nspecies > 5:
-#                                 limit = 4
-#                             if fail >= limit:
-#                                 current_erfs = self.windsoln.erf_drop
-#                                 self._normal_print(f"Too many attempts to ramp error function. Skipping subsequent attempts until polishing. Goal: {goal_erfs[0]:.3e}, {goal_erfs[1]:.3e}.",
-#                                       f" Current: {current_erfs[0]:.3e}, {current_erfs[1]:.3e}.")
-#                                 self.skip = True
-#                                 return 1#self.turn_off_bolo()
-#                             elif (fail <= 2) & (try_smoothing==True): #try smoothing out erf
-#                                 step_erfs = np.copy(current_erfs)
-#                                 step_erfs[1] *= 5*fail
-#                                 self.inputs.write_bcs(*self.windsoln.bcs_tuple[:6],
-#                                                       step_erfs)
-#                                 self._raster_print(f" Erfc Fail {fail:d}: Smoothing transition: {step_erfs[1]}")
-#                                 if fail == 2:
-#                                     try_smoothing=False #if this doesn't work, don't keep trying
-
-#                             elif (fail<limit) : #try taking a smaller step
-#                                 smaller_delta = delta/(fail+1)
-#                                 step_erfs = current_erfs+smaller_delta
-#                                 self._raster_print(f" Erfc Fail {fail:d}: goal {goal_erfs[0]:.3e} {goal_erfs[1]:.3e}, step {step_erfs[0]:.3e} {step_erfs[1]:.3e}")
-#                                 self.inputs.write_bcs(*self.windsoln.bcs_tuple[:6],
-#                                                       step_erfs)
-#                         current_erfs = self.windsoln.erf_drop
-#                     return 0
-#                 else:
-#                     return 1
-                            
-#         #on final polishing run of isotherm, check if bolometric heating/
-#         #cooling should be added back in
-#         if (self.windsoln.bolo_heat_cool == 0) and (polish==True):
-#             self.windsoln.add_user_vars(expedite=True)
-#             heat = self.windsoln.soln['heat_ion']
-#             cool = self.windsoln.soln['cool_PdV']
-# #                 heat,cool = self.quick_calc_heat_cool()
-#             if len(np.where(-cool[:20]<heat[:20])[0]) > 3:
-#                 out_str = f"  NOTE: Photoionization heating dominates down to base of sim ({self.windsoln.Rmin:.3f} Rp).\n       | Bolometric heat/cooling still turned off. Max error in dM/dt ~ 10%. \n       | See documentation for workaround."
-#                 print(out_str)
-#                 return 1
-#             else: #if appropriate, ramp back in bolometric heating/cooling
-#                 while self.windsoln.bolo_heat_cool < 1:
-#                     flags = self.windsoln.flags_tuple
-#                     delta = 1-self.windsoln.bolo_heat_cool
-#                     flags[2] += delta
-#                     self.inputs.write_flags(*flags)
-#                     fail = 0
-#                     while self.run_wind(calc_postfacto=False) != 0:
-#                         fail+=1
-#                         flags[2] = self.windsoln.bolo_heat_cool + 0.1/fail
-#                         self._raster_print(f'Ramping back in bolometric heating & cooling. Trying factor of {flags[2]:.2f}')
-#                         self.inputs.write_flags(*flags)
-#                         if fail>10:
-#                             self._normal_print("Warning: Bolometric heating/cooling failed to ramp back in.")
-#                             energy_plot(self.windsoln)
-#                             return 1
-#                 self._normal_print("  Bolometric heating/cooling successfully ramped back in.")
-#                 return 0
-                            
-# #             else:
-# #                 return 1
-#         else:
-#             return 0
         
         
     def _quick_calc_heat_cool(self):
@@ -2901,18 +3047,14 @@ class wind_simulation:
         frac_in_heat = 0.9971 * (1 - pow(1-pow(background_ioniz_frac, 0.2663), 1.3163))
         for s, species in enumerate(self.windsoln.species):
             E_matrix    = np.tile(self.windsoln.E_wl, (len(background_ioniz_frac), 1))
-            Ncol_matrix = np.tile(Ncol_arr.iloc[:, s], (self.windsoln.npts, 1)).T
             sig_matrix  = np.tile(sigmas.iloc[:, s], (len(background_ioniz_frac), 1))
-
-            taus_temp = taus.copy()
-            taus_temp[taus == 0] = np.inf
-            f = np.nan_to_num(sig_matrix * Ncol_matrix / taus_temp)
+            # n_abs*sigma*wPhi is already species s's share of the absorbed photons (no extra opacity fraction)
             E0_matrix = E_matrix - self.windsoln.ion_pot[s]
 
             heatfrac_matrix = (np.tile(frac_in_heat, (len(self.windsoln.E_wl), 1))).T
             heatfrac_matrix[E0_matrix < 6.408707e-11] = 1
 
-            heating_rate[:, s] = np.sum(heatfrac_matrix * E0_matrix * sig_matrix * f * wPhi, axis=1)
+            heating_rate[:, s] = np.sum(heatfrac_matrix * E0_matrix * sig_matrix * wPhi, axis=1)
             # n_abs = absorbing-state (neutral/lower) density for this species slot
             n_abs = self.windsoln.soln['n_'+species]
             heating_rate[:, s] *= n_abs
@@ -2938,16 +3080,14 @@ class wind_simulation:
             self.windsoln.molec_adjust = goal
             self._normal_print("Updated, but this will have no effect on the current solution, as molecular layer is turned off. (Run turn_on_molecular_layer('both' or 'molec_only')).")
             return 0
-        current_molec_adjust = self.windsoln.molec_adjust
-        delta = goal - current_molec_adjust
-        step_molec_adjust = goal
-        ptuple = np.copy(self.windsoln.physics_tuple)
-        ptuple[2] = step_molec_adjust
-        self.inputs.write_physics_params(*ptuple)
+        ptuple = list(self.windsoln.physics_tuple) #list, not np.copy: tuple is ragged
         fails = 0
-        self.run_wind(expedite=True,calc_postfacto=False) #can't remember atm if this will update self.windsoln.molec_adjust
-
-        while (self.windsoln.molec_adjust-goal)/goal > 0.01:
+        while abs(self.windsoln.molec_adjust-goal)/goal > 0.01:
+            #attempt the goal from the last converged molec_adjust (run_wind updates self.windsoln.molec_adjust)
+            current_molec_adjust = self.windsoln.molec_adjust
+            delta = goal - current_molec_adjust
+            ptuple[2] = goal
+            self.inputs.write_physics_params(*ptuple)
             while self.run_wind(expedite=True,calc_postfacto=False) != 0:
                 delta /= 2
                 fails += 1
@@ -3105,7 +3245,7 @@ class wind_simulation:
             return 1
 
     
-    def turn_on_molecular_layer(self,kind='both'):
+    def turn_on_molecular_layer(self,kind='both',_called_in_polish=False):
         """
         Turns on the molecular layer below R_XUV (sets bolo_heat_cool and/or molec_layer flags to 1). Appropriate when R_XUV > R_min.
         Reminder: To change the mean molecular weight adjustment (molec_adjust), run ramp_base_bcs(molec_adjust). To change the IR and visible opacities that govern the bolometric heating and cooling, run ramp_base_bcs(Kappa_IR, Kappa_opt).
@@ -3118,7 +3258,9 @@ class wind_simulation:
         """
         v_drop,rate,__,drop_idx = self._erf_velocity(return_idx=True,polish=True)
         if drop_idx < 10:
-            self._normal_print("*Current simulation Rmin nearly or fully inside of wind. Consider aborting ramping in the molecular layer.*")
+            if _called_in_polish:
+                self._normal_print("*Current simulation Rmin nearly or fully inside of wind. Aborting turning on molecular layer. To override, run sim.turn_on_molecular_layer().")
+                return 0 #not a failure: the layer is correctly left off
         self.inputs.write_bcs(*self.windsoln.bcs_tuple[:-1],[v_drop,rate])
         fail = 0
         if kind == 'bolo_only':
@@ -3256,8 +3398,8 @@ class wind_simulation:
         def rate_calc(idx,width_factor):
             #Approximate pressure scaleheight at drop radius in units of Rp
             self.windsoln.calc_mu()
-            Hsc =  const.kB*self.windsoln.soln['T'].iloc[idx]*self.windsoln.soln['r'].iloc[idx]
-            Hsc /= (self.windsoln.soln['mu'].iloc[idx]*const.G*self.windsoln.Mp)
+            Hsc =  const.kB*self.windsoln.soln['T'].iloc[idx]*self.windsoln.soln['r'].iloc[idx]**2
+            Hsc /= (self.windsoln.soln['mu'].iloc[idx]*const.G*self.windsoln.Mp*self.windsoln.Rp)
             #Compute the desired rate of erfc drop-off as 
             if idx >= 10:
                 slope = (v[idx+10] - v[idx-10])/(r[idx+10] - r[idx-10])
@@ -3269,8 +3411,8 @@ class wind_simulation:
             
         #if user does not specify a width_factor, will use the current approximate value
         current_rate = self.windsoln.erf_drop[1]
-        Hsc =  const.kB*self.windsoln.soln['T'][drop_index]*self.windsoln.soln['r'][drop_index]
-        Hsc /= (self.windsoln.calc_mu()[drop_index]*const.G*self.windsoln.Mp)
+        Hsc =  const.kB*self.windsoln.soln['T'][drop_index]*self.windsoln.soln['r'][drop_index]**2
+        Hsc /= (self.windsoln.calc_mu()[drop_index]*const.G*self.windsoln.Mp*self.windsoln.Rp)
         if drop_index >= 10:
             slope = (v[drop_index+10] - v[drop_index-10])/(r[drop_index+10] - r[drop_index-10])
         else:
@@ -3346,6 +3488,111 @@ class wind_simulation:
         self._normal_print("Turned off conduction and reset ITMAX=100.\n Now running...")
         return self.run_wind()
 
+    def _has_metals(self):
+        """Returns True if any element heavier than He is present in the current windsoln."""
+        return any(el not in ('H', 'He') for el in self.windsoln.element_list)
+
+    def _set_cooling_flag(self, flag_idx, value, name):
+        """
+        Shared engine for turn_on/off_recombo_cool() and turn_on/off_freefree_cool().
+
+        The recombo_cool (flags index 5) and free_free_cool (flags index 6) flags are written
+        to inputs/flags.inp as integers, so they cannot be ramped fractionally like
+        bolo_heat_cool or molec_layer. The flag is therefore switched in one jump. If the
+        direct jump fails, Ncol_sp is raised x10 (a common fix for numerical stiffness) and the
+        jump is retried. On failure, the original flags and BCs are restored.
+
+        Args:
+            flag_idx (int): Index in flags_tuple (5 = recombo_cool, 6 = free_free_cool).
+            value (int): 1 to turn on, 0 to turn off.
+            name (str): Human-readable name for printouts.
+
+        Returns:
+            int: 0 if successful, 1 if failed (original flags restored),
+                 4 if switched but outward integration failed (see integrate_out()).
+        """
+        if int(self.windsoln.flags_tuple[flag_idx]) == value:
+            self._normal_print(f"{name} already {'on' if value else 'off'}. Returning.")
+            return 0
+        if self._has_metals():
+            self._normal_print(f"WARNING: Metals are present. Free-free and recombination cooling both scale strongly\n"
+                               f"         with metallicity, so switching {name} {'on' if value else 'off'} in one step may fail.\n"
+                               f"         If it does, try toggling it on an H/He solution first, then add_metals().")
+        orig_flags = list(self.windsoln.flags_tuple)
+        orig_bcs   = list(self.windsoln.bcs_tuple)
+        integrate_out_after = bool(orig_flags[0])
+
+        flags = list(orig_flags)
+        flags[flag_idx] = value
+        # Do NOT use run_wind(expedite=True): it rewrites flags.inp from the *old* windsoln flags.
+        self.inputs.write_flags(*flags, integrate_out=False)
+        self._raster_print(f"  ...Turning {'on' if value else 'off'} {name}.")
+        result = self.run_wind(calc_postfacto=False)
+
+        if result not in (0, 4):
+            self._raster_print(f"  ...Direct switch failed. Raising Ncol_sp x10 and retrying.")
+            self.inputs.write_flags(*flags, integrate_out=False)
+            result = self.raise_Ncol_sp(by_factor=10, expedite=False)
+            if result in (0, 4):
+                self.converge_Ncol_sp(expedite=True, quiet=True)
+
+        if result not in (0, 4):
+            self.inputs.write_bcs(*orig_bcs)
+            self.inputs.write_flags(*orig_flags, integrate_out=orig_flags[0])
+            self._normal_print(f"WARNING: Failed to turn {'on' if value else 'off'} {name}. Original flags and BCs restored.")
+            return 1
+
+        self.converge_Ys_rmin(quiet=True) #ionization balance at base shifts with cooling
+        if integrate_out_after:
+            result = self.integrate_out(quiet=True)
+            if result != 0:
+                self._normal_print(f"  {name} turned {'on' if value else 'off'}, but outward integration failed. Try converge_Rmax().")
+                return 4
+        self._normal_print(f"  {name} successfully turned {'on' if value else 'off'}.")
+        return 0
+
+    def turn_on_recombo_cool(self):
+        """
+        Turns on recombination cooling (flags index 5). Switched in a single step, since the
+        flag is an integer and cannot be ramped fractionally.
+        Note: recombination cooling scales strongly with metallicity; if metals are present,
+        switching may fail. Toggle on an H/He solution first, then add metals.
+
+        Returns:
+            int: 0 if successful, 1 if failed (original flags restored), 4 if outward integration failed.
+        """
+        return self._set_cooling_flag(5, 1, 'Recombination cooling')
+
+    def turn_off_recombo_cool(self):
+        """
+        Turns off recombination cooling (flags index 5).
+
+        Returns:
+            int: 0 if successful, 1 if failed (original flags restored), 4 if outward integration failed.
+        """
+        return self._set_cooling_flag(5, 0, 'Recombination cooling')
+
+    def turn_on_freefree_cool(self):
+        """
+        Turns on free-free (bremsstrahlung) cooling (flags index 6). Switched in a single step,
+        since the flag is an integer and cannot be ramped fractionally.
+        Note: free-free cooling scales strongly with metallicity; if metals are present,
+        switching may fail. Toggle on an H/He solution first, then add metals.
+
+        Returns:
+            int: 0 if successful, 1 if failed (original flags restored), 4 if outward integration failed.
+        """
+        return self._set_cooling_flag(6, 1, 'Free-free cooling')
+
+    def turn_off_freefree_cool(self):
+        """
+        Turns off free-free (bremsstrahlung) cooling (flags index 6).
+
+        Returns:
+            int: 0 if successful, 1 if failed (original flags restored), 4 if outward integration failed.
+        """
+        return self._set_cooling_flag(6, 0, 'Free-free cooling')
+
         
     def raise_Ncol_sp(self,to_total=0.8,by_factor=0,expedite=False):
         """
@@ -3376,13 +3623,14 @@ class wind_simulation:
         Turns off the tidal gravity.
 
         Returns:
-            None
+            int: 0 if successful, 1 if failed to turn off.
         """
         flags = list(self.windsoln.flags_tuple)
         flag = flags[1]  # tidalforce
         stepsize=0.1
+        fail = 0
         while np.round(flag,4) > 0:
-            flag+= -stepsize    
+            flag+= -stepsize
             self._raster_print(f'  Trying {flag:.4f} x tidal grav term')
             flags[1] = flag
             self.inputs.write_flags(*flags,integrate_out=False)
@@ -3390,10 +3638,16 @@ class wind_simulation:
                 continue
             else:
                 flag+=stepsize #reset to last working
-                stepsize/=10 
+                stepsize/=10
+                fail += 1
+                if fail > 4:
+                    flags[1] = flag
+                    self.inputs.write_flags(*flags,integrate_out=False)
+                    self._normal_print(f'  Failed to turn off tidal gravity. Current: {flag:.4f} x tidal grav term.')
+                    return 1
                 self._raster_print(f'  Failed. Trying smaller stepsize {stepsize:.4f}.')
         self._normal_print('  Success! Tidal gravity turned off.')
-        return
+        return 0
     
     def turn_off_line_cool(self):
         """
@@ -3548,8 +3802,8 @@ class wind_simulation:
                 OOM_old = np.copy(OOM_current)
 
             if failed > 2:
-                bcs_tuple = self.windsoln.bcs_tuple
-                bcs_tuple[2] = self.windsoln.rho_rmin+(bcs_tuple[2]-self.windsoln.rho_rmin)/(10**failed) #here
+                bcs_tuple = list(self.windsoln.bcs_tuple) #copy, so the solution's own BCs are not modified
+                bcs_tuple[2] = self.windsoln.rho_rmin+(goal_rho-self.windsoln.rho_rmin)/(10**failed) #here
                 self.inputs.write_bcs(*bcs_tuple)
                 self._raster_print(f'  ..Proceeding with smaller stepsize: rho_rmin {self.windsoln.rho_rmin:.5g}, goal {goal_rho:.5g}')
                 fail2 = 0
@@ -3564,7 +3818,7 @@ class wind_simulation:
                         self._normal_print("\n  Struggling to substep towards new rho_rmin")
                         return 1
             else:
-                bcs_tuple = self.windsoln.bcs_tuple
+                bcs_tuple = list(self.windsoln.bcs_tuple)
                 bcs_tuple[2] = goal_rho
                 self.inputs.write_bcs(*bcs_tuple)
                 failed = 0
@@ -3574,6 +3828,9 @@ class wind_simulation:
                     failed += 1
                     if failed == 1:
                         self.converge_mol_atomic_transition(_called_in_ramp_bcs=True) #TEST
+                        # refresh the BCs: converge_mol_atomic_transition just changed erf_drop
+                        bcs_tuple = list(self.windsoln.bcs_tuple)
+                        bcs_tuple[2] = goal_rho
                     delta_rho = (bcs_tuple[2]-self.windsoln.rho_rmin)/10
                     bcs_tuple[2] = self.windsoln.rho_rmin+delta_rho
                     self.inputs.write_bcs(*bcs_tuple)
@@ -3633,6 +3890,7 @@ class wind_simulation:
                       goal_spec_range=[],units='eV',normalize=True,plot=False):
         """
         Ramps stellar spectrum wavelength/energy range to new wavelength/energy range. To change to a monofrequncy spectrum, e.g., at 20 eV, set goal_spec_range=[20] or [20,20] and kind='mono'. (Note: for numerical reason, a ``monofrequency`` spectrum is actually two wavelength bins with the same wavelength and the appropriately normalized wPhi_wl/Ftot.)
+        On success, also sets the base neutral fractions of species ionized at the base to their photoionization equilibrium (see converge_Ys_rmin()).
 
         Args:
             Fnorm (float, optional): Flux in ergs/s/cm2 AT SEMIMAJOR AXIS OF PLANET. If 0.0, flux is normalized to the current value in norm_spec_range. Otherwise, ramps to given Fnorm. Defaults to 0.0.
@@ -3644,6 +3902,7 @@ class wind_simulation:
 
         Returns:
             int: 0 if ramping successful, 1 if ramping with smaller stepsize unsuccessful, 2 if need to provide Ftot or set norm_flux=True.
+                 If the spectrum ramp succeeds, the status of converge_Ys_rmin() is returned instead (0 success, 1 relaxation failed, 2 Ys_rmin not converged, 4 outward integration failed).
 
         Example:
             >>> ramp_spectrum(1000,norm_spec_range=[13.6,100],goal_spec_range=[13.6,2000],units='eV',normalize=True)
@@ -3741,6 +4000,8 @@ class wind_simulation:
                         print(f"Failed to ramp flux to {Fnorm} erg/s/cm2.")
             else:
                 self._normal_print(f"Failed to ramp to monofrequency spectrum at {mono_nm:.2f} nm ({1239.84193/mono_nm:.2f} eV).")
+            if final_result == 0:
+                final_result = self.converge_Ys_rmin(quiet=True)
             return final_result
 
         if goal_span[0] == goal_span[1]:
@@ -3848,7 +4109,7 @@ class wind_simulation:
                 while self.run_wind(expedite=True,calc_postfacto=False) != 0:
                     fail += 1
                     factor = 1/(5*2**(fail-1))
-                    if fail > 6:
+                    if fail > 10:
                         curr = self.windsoln.spec_resolved/wl_norm
                         eV = const.hc/self.windsoln.spec_resolved / const.eV
                         self._normal_print(f'Failure: Too many attempts. Final range: [{curr[0]:.2f},{curr[1]:.2f}]nm ([{eV[1]:.2f},{eV[0]:.2f}]eV).')
@@ -3950,8 +4211,109 @@ class wind_simulation:
             else:
                 self._normal_print(f"Successfully ramped to monofrequency spectrum at {mono_nm:.2f} nm ({1239.84193/mono_nm:.2f} eV).")
 
+        if final_result == 0:
+            final_result = self.converge_Ys_rmin(quiet=True) #new spectrum can ionize species at the base
         return final_result
 
+
+
+    def converge_Ys_rmin(self, tol=1e-3, max_iter=5, quiet=False):
+        """
+        Sets the neutral fraction boundary condition at Rmin (Ys_rmin) to the local
+        photoionization equilibrium for species that are ionized at the base.
+
+        Ys_rmin defaults to 1 (fully neutral). That is right when the base is optically thick
+        to everything that ionizes a species, but photons below 13.6 eV (e.g., an FUV spectrum)
+        reach the base and ionize Na I, Mg I, Si I, Ca I, Fe I, C I, etc. there. Their
+        ionization length at the base is then much shorter than a grid cell, and a fixed
+        Ys_rmin = 1 produces an undamped point-to-point (odd-even) oscillation in Ys near the
+        base, which can go negative and makes the heating/cooling rates oscillate.
+
+        Each iteration sets Ys_rmin to a 1-2-1 average of the first three points above the base
+        (the center of any oscillation) for every species whose base value is off by more than
+        tol, then re-runs the relaxation. The relaxation only tolerates changes in Ys_rmin of
+        about 1%, so if a run fails the step is retried at 1/4 and then 1/16 of its size, and
+        doubled again after each successful run. At most 2*max_iter relaxation runs are made.
+        Species that are neutral at the base are untouched, so this costs nothing (no
+        relaxation run) when no species is ionized at the base.
+
+        Called automatically by add_metals(), ramp_spectrum(), ramp_metallicity(), converge_Rmax(),
+        the turn_on/off_recombo_cool() and turn_on/off_freefree_cool() functions, wherever
+        converge_Ncol_sp() is run, and as the last step of polish_bcs(), since the base
+        equilibrium shifts when Rmax and Ncol_sp change. It is not run after ramp_Ftot(); call it
+        yourself after a large flux change if the spectrum extends below 13.6 eV.
+
+        Args:
+            tol (float, optional): Change in Ys_rmin below which a species is left alone and
+                                   iteration stops. Defaults to 1e-3.
+            max_iter (int, optional): Maximum number of full steps to the 1-2-1 target. Partial steps
+                                      after a failed run do not count, but at most 2*max_iter runs are made in total. Defaults to 5.
+            quiet (bool, optional): If True, only prints warnings. Defaults to False.
+
+        Returns:
+            int: 0 if converged (or nothing to do), 1 if the first relaxation run failed even
+                 with small steps (the original boundary conditions are restored), 2 if not
+                 converged (Ys_rmin is left at the last converged values), 4 if converged but
+                 outward integration failed on the last run.
+        """
+        if getattr(self, '_in_converge_Ys_rmin', False): #run_wind's retry path can call back in
+            return 0
+        self._in_converge_Ys_rmin = True
+        try:
+            bcs_orig = list(self.windsoln.bcs_tuple)
+            last = 0
+            it = 0      #full steps to the 1-2-1 target
+            nruns = 0   #all relaxation runs, including partial steps
+            frac = 1.0  #fraction of the step to the target attempted
+            stepped = False
+            while it < max_iter:
+                s = self.windsoln.soln
+                species = self.windsoln.species_list_unspaced
+                Ys_rmin = np.array(self.windsoln.Ys_rmin, dtype=float)
+                Ys_base = np.array([0.25*s['Ys_'+sp].iloc[1] + 0.5*s['Ys_'+sp].iloc[2]
+                                    + 0.25*s['Ys_'+sp].iloc[3] for sp in species])
+                update = np.abs(Ys_base - Ys_rmin) > tol
+                if not update.any():
+                    if stepped and (not quiet):
+                        self._normal_print("Neutral fraction set self-consistently to base photoionization equilibrium: "
+                                           + ", ".join(f"{sp} {y:.4g}" for sp, y in
+                                                       zip(species, self.windsoln.Ys_rmin) if y < 1))
+                    return last
+                goal_Ys = np.where(update, np.clip(Ys_base, 1e-6, 1.0), Ys_rmin)
+                #The relaxation only tolerates small jumps in Ys_rmin (~1% from a converged solution),
+                #so on failure retry with a quarter of the step; after a success, double it again
+                while True:
+                    bcs = list(self.windsoln.bcs_tuple)
+                    bcs[4] = Ys_rmin + frac*(goal_Ys - Ys_rmin)
+                    self.inputs.write_bcs(*bcs)
+                    last = self.run_wind(calc_postfacto=False)
+                    nruns += 1
+                    if last in (0, 4): #4: relaxation converged, only outward integration failed
+                        break
+                    frac /= 4
+                    if frac < 1/16: #at most two retries per step (each failed run costs up to ITMAX iterations)
+                        if stepped: #keep the partial progress; files match the last converged solution
+                            self.inputs.write_bcs(*self.windsoln.bcs_tuple)
+                            self._normal_print("WARNING: converge_Ys_rmin(): relaxation failed before Ys_rmin reached "
+                                               "base photoionization equilibrium; Ys_rmin left at last converged values.")
+                            return 2
+                        self.inputs.write_bcs(*bcs_orig)
+                        self._normal_print("WARNING: converge_Ys_rmin(): relaxation failed while setting "
+                                           "Ys_rmin; original boundary conditions restored.")
+                        return 1
+                    if not quiet:
+                        self._raster_print(f"  ..Ys_rmin step failed. Trying {frac:.3g} of the step.")
+                stepped = True
+                if frac == 1.0:
+                    it += 1
+                frac = min(1.0, 2*frac)
+                if nruns >= 2*max_iter:
+                    break
+            self._normal_print(f"WARNING: converge_Ys_rmin(): Ys_rmin not converged to {tol} "
+                               f"after {nruns} relaxation runs.")
+            return 2
+        finally:
+            self._in_converge_Ys_rmin = False
 
     def ramp_to_user_spectrum(self,spectrum_filename,species_list=[],
                               updated_Ftot=0.0,norm_spec_range=[],goal_spec_range=[],
@@ -3968,7 +4330,7 @@ class wind_simulation:
             units (str, optional): Units for range values ('eV', 'cm', 'nm'). Defaults to 'eV'.
             normalize (bool, optional): If True, flux in new range will be normalized to Fnorm in norm_spec_range. Defaults to True.
             plot (bool, optional): If True, plot the spectrum. Defaults to False.
-            ramp_range (bool, optional): If False, will not ramp spec range or flux. Defaults to True.
+            ramp_range (bool, optional): If False, will not ramp wavelength range of spectrum or the total integrated flux. Defaults to True.
             hires_savgol_window (int, optional): Window length for Savitzky-Golay smoothing if user spectrum has >10,000 bins. Must be odd. Defaults to 501 (Higher = more smoothing).
                 Once you have identified an appropriate value, it will be automatically saved to the wind_ae/spectra/spectrum_filename for future loads of that spectrum.
 
@@ -4081,6 +4443,7 @@ class wind_simulation:
                                 return 1
 
                         self.converge_Ncol_sp(expedite=True,quiet=True)
+                        self.converge_Ys_rmin(quiet=True)
                         self.converge_mol_atomic_transition()
                         self.inputs.write_flags(*self.windsoln.flags_tuple,integrate_out=False)
 
@@ -4108,6 +4471,7 @@ class wind_simulation:
 
         #Ramping to desired spectral range and flux
         self.converge_Ncol_sp(expedite=True,quiet=True)
+        self.converge_Ys_rmin(quiet=True)
         self.converge_mol_atomic_transition()
         self._normal_print(f'\nSuccess ramping to {spectrum_filename} spectrum shape!')
         if plot == True:
@@ -4128,13 +4492,36 @@ class wind_simulation:
             # errors out for a monofrequency windsoln (see ramp_spectrum() above),
             # so it's dropped here too.
             if len(goal_spec_range) == 0:
-                goal_spec_range = self.windsoln.spec_resolved/wl_norm
-                units = 'nm'
+                span_nm = np.array(self.windsoln.spec_resolved/wl_norm)
+                if units == 'eV':
+                    goal_spec_range = np.sort(const.hc/(span_nm*wl_norm)/const.eV)
+                elif units == 'cm':
+                    goal_spec_range = span_nm*wl_norm
+                else:
+                    goal_spec_range = span_nm
             if updated_Ftot == 0:
                 f = open(self.path+"spectra/"+spectrum_filename,"r")
                 updated_Ftot = float(f.readlines()[1])/(self.windsoln.semimajor/const.au)**2
-                norm_spec_range = [12.4,91.1]
                 f.close()
+                norm_nm = np.array([12.4, 91.1])            # 13.6-100 eV, written in nm
+                if units == 'eV':
+                    norm_spec_range = np.sort(const.hc/(norm_nm*wl_norm)/const.eV)
+                elif units == 'cm':
+                    norm_spec_range = norm_nm*wl_norm
+                else:
+                    norm_spec_range = norm_nm
+            # if len(goal_spec_range) == 0:
+            #     goal_spec_range = self.windsoln.spec_resolved/wl_norm
+            #     units = 'nm'
+            # if updated_Ftot == 0:
+            #     f = open(self.path+"spectra/"+spectrum_filename,"r")
+            #     updated_Ftot = float(f.readlines()[1])/(self.windsoln.semimajor/const.au)**2 #this line in the saved spectrum file contains the 13.6-100 eV (12.4,91.1 nm below) flux at 1 au.
+            #     norm_spec_range = np.array([12.4,91.1]) #nm, converted below to the units of goal_spec_range
+            #     if units == 'eV':
+            #         norm_spec_range = const.hc/(norm_spec_range[::-1]*1e-7)/const.eV
+            #     elif units == 'cm':
+            #         norm_spec_range = norm_spec_range*1e-7
+            #     f.close()
             #Ramping the spectrum range and flux in normalized range
             result = self.ramp_spectrum(updated_Ftot,norm_spec_range,
                                         goal_spec_range,units,normalize,
@@ -4201,7 +4588,7 @@ class wind_simulation:
         if wl_cm[-1] > 1e-4:
             self._normal_print(f"WARNING: Double check - Input wavelength array might not be in units of {wl_units:s}.")
         
-        total_EUV_flux = sum(flux_1au[(wl>min(np.max(wl),1.2e-6))&(wl<max(np.min(wl),9.1e-6))])
+        total_EUV_flux = sum(flux_1au[(wl_cm>min(np.max(wl_cm),1.24e-6))&(wl_cm<max(np.min(wl_cm),9.11e-6))]) #13.6-100 eV, as in ramp_to_user_spectrum
         g.write('%.5f\n'%total_EUV_flux)
         g.write('0\n')
         
@@ -4304,22 +4691,29 @@ class wind_simulation:
         Args:
             quiet (bool, optional): If True, suppress output messages.
         Returns:
-            int: 0 if successful, 1 if relaxation error, 4 if Ncol_sp had to be raised
+            int: 0 if successful (including when Ncol_sp had to be raised), 1 if relaxation error, 4 if outward integration still fails after raising Ncol_sp x64
         '''
         self.inputs.write_flags(*self.windsoln.flags_tuple,integrate_out=True)
         result = self.run_wind()
         if result==4:
             factor = 2
-            self.raise_Ncol_sp(by_factor=2)
             self._raster_print(f"  Raising Ncol_sp x{factor:d} to allow outward integration to the currently computed R_cori.")
-            while self.run_wind()==4:
-                factor+=2
-                self.raise_Ncol_sp(by_factor=factor)
+            result = self.raise_Ncol_sp(by_factor=2) #raise_Ncol_sp runs the relaxation code
+            while result==4:
+                factor*=2 #each call multiplies the current Ncol_sp by 2
+                if factor > 64:
+                    if not quiet:
+                        self._normal_print(f"Failed to integrate outwards even after raising Ncol_sp x{factor//2:d}.")
+                    return 4
                 self._raster_print(f"  Raising Ncol_sp x{factor:d} to allow outward integration to the currently computed R_cori.")
-            else:
+                result = self.raise_Ncol_sp(by_factor=2)
+            if result != 0:
                 if not quiet:
-                    self._normal_print(f"Success! Ncol_sp raised x{factor:d} from self consistent value to allow outward integration")
-                return 0
+                    self._normal_print("Relaxation Error")
+                return 1
+            if not quiet:
+                self._normal_print(f"Success! Ncol_sp raised x{factor:d} from self consistent value to allow outward integration")
+            return 0
         elif result==1:
             if not quiet:
                 self._normal_print("Relaxation Error")
@@ -4338,3 +4732,53 @@ class wind_simulation:
         base = int(base)
         exp = int(np.log10(x/base))
         return base, exp
+
+    def conference_mode(self, planet_params,closest_spectrum,norm_range,polish,save_path):
+        ''' Conference mode is intended to be run for quick sanity checking (not peer-reviewed publications) with the assistance of an LLM generating the prompt stored in Notebooks/Conference_Mode.ipynb. It can also be run without the assistance of an LLM. Conference mode is designed to return quick results while sitting in a conference talk hearing about a planet.  
+        Else failure branches are relatively untested as of 12/2026, so please report errors as you find them.
+        Note: Solutions in the saves/starting_solutions/ folder extend down to 7.65 eV (the ionization energy of Mg) and many of the non solar spectra do not go down that far into the FUV. This function internally handles the range ramping and flux normalization.  
+        E.g., if Fxuv is 1000 ergs/s/cm2 over the norm_range [13.6,2000 eV] and the loaded spectrum covers [10.6,3000 eV], then this function will normalize the total integrated flux as appropriate so that the flux between [13.6, 2000 eV] is still 1000 ergs/s/cm2.
+
+        Args:
+            planet (tup): A tuple of planet parameters in cgs (Mp, Rp, Mstar, semimajor, Ftot, Lstar, name); unlike traditional Wind-AE planet tuple, here the name string is required.
+            norm_range (list): Wavelength range to over which the flux input into planet_params is normalized. 
+            closest_spectrum (str or None): The closest in stellar type / activity level, etc. of the XUV spectra packed with Wind-AE. To skip ramping spectrum, set closest_spectrum=None.
+            polish (bool): Polishing the solution to self consistency can occasionally be costly, so switch this off for maximum speed.
+
+        Returns:
+            None
+         '''
+        if type(planet_params[-1]) is not str:
+            print("Error: Planet name is required for conference mode.")
+            return 
+        planet_name = planet_params[-1].replace(' ','_')
+        F_XUV = planet_params[4]
+        XUV_range = norm_range
+        Ftot = self.flux_norm(F_XUV, XUV_range)
+        planet_params[4] = Ftot  #gets the total integrated flux over the loaded spectrum's range so F_XUV matches
+        run_wind_result = self.run_wind() 
+        if run_wind_result == 1:
+            print("The selected starting solution is too far out of date and did not converge with this version of Wind-AE. Please select another before proceeding. Solutions in: saves/starting_solutions/ should always be up to date.")
+            return None
+        else:
+            if self.ramp_to(system(*planet_params)) == 0:
+                self.save_planet(save_path+f'{planet_name}_solar_spectrum.csv',polish=polish,overwrite=True)
+                if closest_spectrum is not None:
+                    #by excluding goal_spec_range this will match the range in the original solution as closely as possible (though many user specsdo not extend down )
+                    if self.ramp_to_user_spectrum(closest_spectrum, updated_Ftot=F_XUV, norm_spec_range=XUV_range, plot=False)==0:
+                        self.save_planet(save_path+f'{planet_name}_{closest_spectrum}_spectrum.csv',polish=polish,overwrite=True)
+                    else:
+                        print(f"Succesfullly ramped to {planet_name} planetary parameters, but failed to ramp to spectrum to the closest stellar type ({closest_spectrum}).\n")
+                print('\n'+"="*29)
+                print("========== Summary ==========")
+                # print("Summary")
+                print("="*29)
+                print('Mass loss rate (g/s):                 %.2e' %self.windsoln.Mdot)
+                print('Approx. wind launch radius, R_XUV:    %.2f Rp (%.2e cm)' %(self.windsoln.R_XUV,self.windsoln.R_XUV*self.windsoln.Rp))
+                print('Sonic point:                          %.2f Rp (%.2e cm)' %(self.windsoln.R_sp, self.windsoln.R_sp*self.windsoln.Rp))
+                window_eV = const.hc/self.windsoln.spec_window/const.eV
+                print('Flux absorbed in wind:                %.0f ergs/s/cm2 (total = %.0f ergs/s/cm2 over [%.1f,%.0f]eV)' %(self.windsoln.F_absorbed, self.windsoln.Ftot, window_eV[1], window_eV[0]))
+                print('Efficiency:                           %.2f' %self.windsoln.eff)
+            else:
+                print(f"Failed to ramp directly to {planet_name}. \n  Options: \n    (1) Choose a closer starting solution. \n    (2) Ramp variables in a different order using the consistuent functions of `ramp_to`: `ramp_Ftot`, `ramp_star`, `ramp_grav`")
+            return  #returns even if fails to converge so users can see what it is getting stuck on.
