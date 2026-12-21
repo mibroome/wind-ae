@@ -101,7 +101,8 @@ def test_converge_Ys_rmin_is_free_when_nothing_is_ionized_at_the_base(fresh_sim,
 
 def test_converge_Ys_rmin_restores_the_boundary_conditions_if_the_solver_fails(fresh_sim, monkeypatch):
     """Force the 'ionized at the base' branch by demanding Ys_rmin = 0.5, and make the solver fail:
-    return code 1 and the original boundary conditions written back."""
+    the full step is tried, then 1/4 and 1/16 of it; then return code 1 and the original
+    boundary conditions written back."""
     bcs = list(fresh_sim.windsoln.bcs_tuple)
     bcs[4] = np.array([0.5, 0.5])
     fresh_sim.windsoln.bcs_tuple = bcs
@@ -109,12 +110,17 @@ def test_converge_Ys_rmin_restores_the_boundary_conditions_if_the_solver_fails(f
     written = []
     real_write = fresh_sim.inputs.write_bcs
     monkeypatch.setattr(fresh_sim.inputs, 'write_bcs', lambda *a: (written.append(a), real_write(*a)))
-    monkeypatch.setattr(fresh_sim, 'run_wind', lambda *a, **k: 1)
+    runs = []
+    monkeypatch.setattr(fresh_sim, 'run_wind', lambda *a, **k: (runs.append(1), 1)[1])
     assert fresh_sim.converge_Ys_rmin(quiet=True) == 1
-    assert len(written) == 2
-    np.testing.assert_array_equal(written[-1][4], [0.5, 0.5])     # originals restored
-    assert not np.allclose(written[0][4], [0.5, 0.5])             # the attempted update differed
-
+    assert len(runs) == 3                                          # full step, 1/4, 1/16; no more
+    assert len(written) == 4                                       # 3 attempts + restore
+    original = np.array([0.5, 0.5])
+    full_step = np.asarray(written[0][4]) - original
+    assert not np.allclose(full_step, 0)                           # the attempted update differed
+    for w, frac in zip(written[:3], [1, 1/4, 1/16]):
+        np.testing.assert_allclose(w[4], original + frac*full_step)
+    np.testing.assert_array_equal(written[-1][4], original)       # originals restored
 
 # ------------------------------------------------------------------ calc_F_XUV
 def test_calc_F_XUV_rejects_unknown_units(windsoln):
