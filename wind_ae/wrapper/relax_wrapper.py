@@ -436,7 +436,7 @@ class wind_simulation:
     #     if len(comments) == 0:
         header = f'#Planet: {s.Mp/const.Mjupiter:.4f} Mjup, {s.Rp/const.Rjupiter:.4f} Rjup, {s.semimajor/const.au:.3f} au \n'
         header += f'#Star: {s.Mstar/const.Msun:.3f} Msun, {s.Lstar/const.Lsun:.3f} Lsun \n'
-        header += f'#Spectrum: {s.Ftot:.0f} ergs/s/cm2, {s.spectrum_tuple[3]}, [{s.spec_normalized[0]/1e-7:.3f},{s.spec_normalized[1]/1e-7:.3f}] nm\n'
+        header += f'#Spectrum: {s.Ftot:.0f} ergs/s/cm2, {s.spectrum_tuple[3]}, [{s.spec_normalized[0]:.3f},{s.spec_normalized[1]:.3f}] nm\n'
         comments = header + '#'+comments+'\n'    
         f.write(comments)
         col_line='r,r/Rp'
@@ -2531,16 +2531,17 @@ class wind_simulation:
                 return 1
 
         
-    def ramp_base_bcs(self,user_Rmin=None,user_rho_Rmin=None,user_T_rmin=None,base_press=1,user_override_press=False,static_bcs=None,
+    def ramp_base_bcs(self,user_Rmin=None,user_rho_Rmin=None,user_T_Rmin=None,base_press=1,user_override_press=False,static_bcs=None,
                       Kappa_opt=None,Kappa_IR=None,molec_adjust=None,
                       adiabat=False, polish=False,
                       intermediate=False, tolerance=0.1):
         """
-        Ramps Rmin, mass density at Rmin (rho_rmin), and temperature at Rmin (T_rmin) to the physical values computed in base_bcs().
+        Ramps Rmin, mass density at Rmin (rho_Rmin), and temperature at Rmin (T_Rmin) to the physical values computed in base_bcs().
+        There are two main paths: Setting the base pressure (wherein the BCs are set automatically) or specifying Rmin, rho_Rmin, and T_Rmin directly.
         Default is the values at base_press = 1 microbar. If the loaded solution base BC is at higher pressure, base_press will stay that value in subsequent iterations.
 
         Args:
-            user_Rmin, user_rho_Rmin, user_T_rmin (float or None, optional): If user wants to directly specify Rmin (Rp), rho_Rmin (g/cm^3), or T_rmin (K), set these to the desired values. Defaults to None, in which case these values will be computed by find_base_bcs(base_press) and ramped to.
+            user_Rmin, user_rho_Rmin, user_T_Rmin (float or None, optional): If user wants to directly specify Rmin (Rp), rho_Rmin (g/cm^3), or T_rmin (K), set these to the desired values. Defaults to None, in which case these values will be computed by find_base_bcs(base_press) and ramped to.
             base_press (int or float, optional): Desired pressure at base of simulation in microbars. Defaults to 1. Default will be overridden if loaded solution has different base press, unless user_override_press=True.
             user_override_press (bool, optional): To lower or raise pressure of base, set True. Defaults to False.
             static_bcs (bool, optional): If True, skips running ramp_base_bcs() and maintains the current boundary conditions. Defaults to None (i.e., the value of self.static_bcs).
@@ -2594,8 +2595,8 @@ class wind_simulation:
         #invoke averaging scheme to prevent unphysical/numerically unstable oscillations if bolo_heat_cool is off. Overridden by user input T.
         if self.windsoln.bolo_heat_cool == 0: #an approximation
             goal_bcs[3] = np.average(self.windsoln.soln['T'][:10])/self.windsoln.scales_dict['T'] 
-        if user_T_rmin is not None:
-            goal_bcs[3] = user_T_rmin/T_scale
+        if user_T_Rmin is not None:
+            goal_bcs[3] = user_T_Rmin/T_scale
 
         curr_bcs = np.array(self.windsoln.bcs_tuple[:4])        
         avg_diff = np.array((abs(curr_bcs-goal_bcs)/goal_bcs)[[0,2,3]])
@@ -2962,8 +2963,11 @@ class wind_simulation:
         currents = np.zeros(self.windsoln.nspecies)
         # R_sp = Rmin + z can round to just past the last grid point when the domain ends at the
         # sonic point (no outward integration), so clip to the last index
-        sonic_index = min(np.searchsorted(self.windsoln.soln_norm['r'], self.windsoln.R_sp),
+        # The 1e-9 offset stops the same rounding from skipping the sonic point itself, which would drop
+        # the first (wide) outward cell from the integral below
+        sonic_index = min(np.searchsorted(self.windsoln.soln_norm['r'], self.windsoln.R_sp-1e-9),
                           len(self.windsoln.soln_norm['r'])-1)
+        r_cm = self.windsoln.soln['r'].to_numpy()
         for j,sp_name in enumerate(self.windsoln.species_list):
             sp_name = sp_name.replace(' ','')
             # Cascade-aware neutral density: for a chain child (e.g. CII with
@@ -2981,18 +2985,19 @@ class wind_simulation:
             n_neutral = eff_ntot * self.windsoln.soln['Ys_'+sp_name]
             nn = n_neutral*np.diff(self.windsoln.soln['r'],prepend=self.windsoln.Rp)
             #goal self-consistent boundary cond.
-            goals[j] = np.flip(np.cumsum(np.flip(nn)))[sonic_index]/scale
+            if len(r_cm) - sonic_index > 1:
+                # Trapezoid rule. A right-endpoint sum underestimates Ncol badly on the coarse outward grid
+                goals[j] = np.trapezoid(n_neutral.to_numpy()[sonic_index:], r_cm[sonic_index:])/scale
+            else:
+                goals[j] = nn.iloc[-1]/scale #no outward integration: estimate only
             #boundary condition in input
             if method == 2:
                 currents[j] = self.windsoln.soln['Ncol_'+sp_name][sonic_index]/scale
         if method == 1: 
             currents = self.windsoln.Ncol_sp
-        if self.windsoln.flags_tuple[-1] == 0:
-            if warning:
-                self._normal_print("This is an estimate of Ncol. Cannot converge precisely without outward integration.") 
-            return currents, goals#*8 #to account for the fact that we can't cumsum n out to Rmax
-        if self.windsoln.flags_tuple[-1] == 1:
-            return currents, goals 
+        if warning and not self.windsoln.integrate_outward:
+            self._normal_print("This is an estimate of Ncol. Cannot converge precisely without outward integration.")
+        return currents, goals
         
         
         
@@ -3051,7 +3056,7 @@ class wind_simulation:
             # n_abs*sigma*wPhi is already species s's share of the absorbed photons (no extra opacity fraction)
             E0_matrix = E_matrix - self.windsoln.ion_pot[s]
 
-            heatfrac_matrix = (np.tile(frac_in_heat, (len(self.windsoln.E_wl), 1))).T
+            heatfrac_matrix = (np.tile(frac_in_heat, (len(self.windsoln.E_wl), 1))).T.copy()
             heatfrac_matrix[E0_matrix < 6.408707e-11] = 1
 
             heating_rate[:, s] = np.sum(heatfrac_matrix * E0_matrix * sig_matrix * wPhi, axis=1)
@@ -4483,6 +4488,11 @@ class wind_simulation:
             plt.legend()
             plt.yscale('log')
             plt.show()
+
+        if self.windsoln.spec_src_file != spectrum_filename:
+            self._normal_print(f"Failed to ramp to {spectrum_filename}: "
+                            f"spectrum is still {self.windsoln.spec_src_file}.")
+            return 1
 
         if ramp_range==True:
             self._normal_print('     Now ramping flux and spectral range.')

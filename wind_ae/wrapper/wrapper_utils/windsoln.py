@@ -876,6 +876,8 @@ class wind_solution:
                     E_max = self.E_wl[i]
                     break
             self.F_absorbed = sum(self.F_wl[(self.E_wl<E_max) & (self.E_wl>min(self.ion_pot))])
+            if self.spec_kind=='mono':
+                self.F_absorbed = self.Ftot
             self.eff = integrate.simpson(self.soln["heat_ion"].to_numpy(), r) / self.F_absorbed
             
             # Knudsen number (collisionality) - Only computed for H

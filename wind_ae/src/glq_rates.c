@@ -536,7 +536,9 @@ static void calc_gql_rates(double *N, double *Ys, double rho, double k) {
     for (i = 0; i < npts; i++) {
       tau = 0.;
       for (j = 0; j < nspecies; j++) {
-        tau   += sigma_wl[i][j]*N[j]*NCOL0;
+        /* Ncol < 0 is unphysical (Ncol_sp too low) and would amplify the flux, exp(-tau) > 1.
+         * Clipped at 0 to match add_user_vars() in windsoln.py. */
+        tau   += sigma_wl[i][j]*fmax(N[j], 0.)*NCOL0;
       }
       tau_array[i] = tau;
       Phi[i] = wPhi_wl[i]*exp(-tau);

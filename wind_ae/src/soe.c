@@ -1027,7 +1027,7 @@ void get_spQ(double *spQ, const I_EQNVARS *vars,double k,int printout) {
     if (lc_FeI >= 0) {
         sp = lc_FeI;
         nIONjoverrho = (1.0-vars->Ys[sp]) * get_eff_ntot_over_rho(sp, vars->Ys);
-        for (line=0; line<3; line++) {
+        for (line=0; line<6; line++) {
             spQ_linecool = nIONjoverrho*ne * FeII[line][1]*exp(-FeII[line][2]/(vars->T*T0))
                            / (ne*(1+FeII[line][3]/ne));
             spQ_linecool *= (parameters.Rp/pow(CS0, 3));
@@ -1041,7 +1041,7 @@ void get_spQ(double *spQ, const I_EQNVARS *vars,double k,int printout) {
     if (lc_FeII >= 0) {
         sp = lc_FeII;
         n0overrho = vars->Ys[sp] * get_eff_ntot_over_rho(sp, vars->Ys);
-        for (line=0; line<3; line++) {
+        for (line=0; line<6; line++) {
             spQ_linecool = n0overrho*ne * FeII[line][1]*exp(-FeII[line][2]/(vars->T*T0))
                            / (ne*(1+FeII[line][3]/ne));
             spQ_linecool *= (parameters.Rp/pow(CS0, 3));
@@ -1097,7 +1097,7 @@ void get_spQ(double *spQ, const I_EQNVARS *vars,double k,int printout) {
     if (lc_CaI >= 0) {
         sp = lc_CaI;
         nIONjoverrho = (1.0-vars->Ys[sp]) * get_eff_ntot_over_rho(sp, vars->Ys);
-        for (line=0; line<4; line++) {
+        for (line=0; line<3; line++) {
             spQ_linecool = nIONjoverrho*ne * CaII[line][1]*exp(-CaII[line][2]/(vars->T*T0))
                            / (ne*(1+CaII[line][3]/ne));
             spQ_linecool *= (parameters.Rp/pow(CS0, 3));
@@ -1111,7 +1111,7 @@ void get_spQ(double *spQ, const I_EQNVARS *vars,double k,int printout) {
     if (lc_CaII >= 0) {
         sp = lc_CaII;
         n0overrho = vars->Ys[sp] * get_eff_ntot_over_rho(sp, vars->Ys);
-        for (line=0; line<4; line++) {
+        for (line=0; line<3; line++) {
             spQ_linecool = n0overrho*ne * CaII[line][1]*exp(-CaII[line][2]/(vars->T*T0))
                            / (ne*(1+CaII[line][3]/ne));
             spQ_linecool *= (parameters.Rp/pow(CS0, 3));

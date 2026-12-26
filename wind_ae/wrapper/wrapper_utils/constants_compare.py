@@ -8,6 +8,7 @@ R_earth = 6.3725e8        # Earth's radius (cm)
 M_sun = 1.989e33          # Sun's mass (g)
 R_sun = 6.96340e10        # Sun's radius (cm)
 au = 1.495978707e13       # Astronomical unit (cm)
+L_sun = 3.828e33          # Solar bolometric luminosity (erg/s)
 
 ## Particle masses
 amu = 1.66053906892e-24   # Atomic mass unit (g)
