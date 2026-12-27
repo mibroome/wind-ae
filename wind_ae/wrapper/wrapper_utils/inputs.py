@@ -168,7 +168,7 @@ class input_handler:
         Args:
             M (int): Number of grid points in relaxation region.
             itmax (int): Max relaxation iterations (use ~10000 for conduction).
-            rhoscale (float): Density convergence scale (~0.01 * rho_rmin).
+            rhoscale (float): Density convergence scale (~0.1 * rho_rmin).
         """
         with open(self.wpath+'inputs/tech_params.inp', 'a') as f:
             f.write(f'M:              {int(M):d}              #Number of relaxation grid points\n')

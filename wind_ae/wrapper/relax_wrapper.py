@@ -772,7 +772,7 @@ class wind_simulation:
         self.inputs.write_tech(*self.windsoln.tech_tuple)
         _m   = len(self.windsoln.soln['q'][self.windsoln.soln['q']<=1])
         _it  = int(1e3) if self.windsoln.conduction else 100
-        _rho = 10**np.floor(np.log10(self.windsoln.rho_rmin*0.01))
+        _rho = 10**np.floor(np.log10(self.windsoln.rho_rmin*0.1))
         self.inputs.write_solver_params(_m, _it, _rho)
         self.inputs.write_flags(*self.windsoln.flags_tuple,
                                 integrate_out=self.windsoln.flags_tuple[0])
@@ -1892,9 +1892,7 @@ class wind_simulation:
         
         self.metals = metal_class(self.windsoln, workdir=self.workdir)
         self.metals.add_species_to_guess(new_species)
-        if self.raise_Ncol_sp(by_factor=20) != 0:
-            self._normal_print("\nAttempted to raise Ncol_sp to increase speed of convergence, but failed.")
-        if self.run_wind(expedite=True)==0:
+        if self._solve_with_new_species()==0:
             self._raster_print("Metals added to guess, now ramping mass fractions.")
             #setting mass fractions to multiple of solar Z or to custom values
             if len(custom_mfs)==0:
@@ -1904,65 +1902,11 @@ class wind_simulation:
                 for sp in self.windsoln.species_list:
                     goal_mfs = np.append(goal_mfs,species_mf_dict[sp])
             
-            #Writing goal mass fractions to input files
-            start_mfs = np.copy(self.windsoln.HX)
-            #Attempting to jump in 1 step to goal mass fractions (usually works)
-            ratio = goal_mfs/self.windsoln.atomic_masses
-            goal_nfs = ratio/sum(ratio)
-            self.inputs.write_bcs(*self.windsoln.bcs_tuple[:-2],
-                                 0.5*goal_nfs, #an arbitrary value that works well for ramping
-                                 self.windsoln.bcs_tuple[-1])
-            self.inputs.write_physics_params(goal_mfs,
-                                            *self.windsoln.physics_tuple[1:])
-            result = self.run_wind(expedite=True,calc_postfacto=False)
-            if result != 0:
-                self._normal_print("Failed to ramp mass fracs directly to goal. Taking 10% steps. ")
-                percent = 0.1
-                delta_mfs = (goal_mfs - start_mfs)*0.1
-                # Clamp initial delta_mfs to the remaining gap.
-                _remaining0 = goal_mfs - self.windsoln.HX
-                _overshoot0 = np.abs(delta_mfs) > np.abs(_remaining0)
-                if np.any(_overshoot0):
-                    delta_mfs = np.where(_overshoot0, _remaining0, delta_mfs)
-                step_mfs = self.windsoln.HX + delta_mfs
-                _el = self.windsoln.element_list
-                _unique_non_H_idx = [i for i, e in enumerate(_el)
-                                     if e != 'H' and _el.index(e) == i]
-                step_mfs[0] = 1.0 - sum(step_mfs[_unique_non_H_idx])
-                self.inputs.write_physics_params(step_mfs,
-                                                *self.windsoln.physics_tuple[1:])
-                # self._normal_print('------%.5e-------'%abs(np.mean((goal_mfs - self.windsoln.HX)/goal_mfs)))
-                while np.max(np.abs((goal_mfs - self.windsoln.HX)/goal_mfs)) > 1e-4:
-                    failed = 0
-                    self._raster_print(f'Max. fractional difference from goal: {np.max(np.abs((goal_mfs - self.windsoln.HX)/goal_mfs)):.3f}')
-                    while self.run_wind(expedite=True,calc_postfacto=False) != 0:
-                        failed += 1
-                        delta_mfs /= 2
-                        percent /= 2
+            if self._ramp_new_mfs(np.array(goal_mfs, dtype=float)) != 0:
+                self._normal_print(f"\nStruggling to substep towards goal mass fracs: \nCurrent: {self.windsoln.HX} \nGoal: {goal_mfs}")
+                self._normal_print("Hint: Try polish_bcs(converge_Rmax=False) then running sim.ramp_metallicity() again.")
+                return 1
 
-                        self._raster_print(f'   Fail {failed}: Trying smaller stepsize (x{percent:.3f})')
-                        if failed > 8:
-                            self._normal_print(f"\nStruggling to substep towards goal mass fracs: \nCurrent: {self.windsoln.HX} \nGoal: {goal_mfs}")
-                            self._normal_print("Hint: Try polish_bcs(converge_Rmax=False) then running sim.ramp_metallicity() again.")
-                            return 1
-                        
-                    # Clamp delta_mfs so we never overshoot the goal.
-                    remaining = goal_mfs - self.windsoln.HX
-                    overshoot_mask = np.abs(delta_mfs) > np.abs(remaining)
-                    if np.any(overshoot_mask):
-                        delta_mfs = np.where(overshoot_mask, remaining, delta_mfs)
-                    step_mfs = self.windsoln.HX + delta_mfs
-                    # Normalise H so that the sum over *unique* elements == 1.
-                    # Chain species (e.g. Ne I + Ne II) share one element slot;
-                    # summing all HX slots would double-count them and push H low.
-                    _el = self.windsoln.element_list
-                    _unique_non_H_idx = [i for i, e in enumerate(_el)
-                                         if e != 'H' and _el.index(e) == i]
-                    step_mfs[0] = 1.0 - sum(step_mfs[_unique_non_H_idx])
-                    self.inputs.write_physics_params(step_mfs,
-                                                    *self.windsoln.physics_tuple[1:])
-                    # self._normal_print('------%.5e-------'%abs(np.mean((goal_mfs - self.windsoln.HX)/goal_mfs)))
-                    
             if Z>1:
                 self._normal_print(f"Metals successfully added in at Z=1. Ramping to Z={Z}.")
                 return self.ramp_metallicity(Z=Z,integrate_out=integrate_out,
@@ -1970,7 +1914,7 @@ class wind_simulation:
             elif integrate_out==True:
                 if converge_Ncol_sp==True:
                     self._normal_print("Successfully ramped mass fracs. Integrating out & converging Ncol_sp...")
-                    if self.converge_Rmax(final_converge_Ncol=False) != 0:
+                    if self.converge_Rmax(final_converge_Ncol=converge_Ncol_sp) != 0:
                         return 4
                     else:
                         result = self.converge_Ys_rmin(quiet=True)
@@ -1995,11 +1939,105 @@ class wind_simulation:
                     result = self.converge_Ys_rmin(quiet=True)
                     return result
         else:
-            self._normal_print("\nFailed to add new species. That shouldn't have happened. Try polishing solution before adding metals.")
+            self._normal_print("\nFailed to add new species, even after raising Ncol_sp. Try polishing solution before adding metals.")
             return 1
 
-        
-    
+
+    def _solve_with_new_species(self):
+        """
+        Solves for the solution with new species at trace abundance (called by add_metals() after
+        metals.add_species_to_guess()). Tries, in order:
+            1. a raised Ncol_sp (x20, but capped at sum(Ncol_sp) = 0.8), since low Ncol_sp converges slowly
+            2. the original Ncol_sp
+            3. progressively higher Ncol_sp, as a last resort
+
+        Returns:
+            int: 0 if successful, 1 if every Ncol_sp failed.
+        """
+        Ncol_tot = np.sum(self.windsoln.Ncol_sp)
+        # Raising far past sum(Ncol_sp) ~ 1 makes the sonic point optically thick, which is a very
+        # different wind and can take more than ITMAX iterations to reach.
+        factor = min(20, 0.8/Ncol_tot)
+        tried = [1]
+        if factor > 1:
+            if self.raise_Ncol_sp(by_factor=factor) in (0, 4): # 4 = relaxed, but failed to integrate outward
+                return 0
+            tried.append(factor)
+            self._raster_print("Could not raise Ncol_sp to increase speed of convergence. Trying original Ncol_sp.")
+        if self.run_wind(expedite=True) == 0:
+            return 0
+        # windsoln is unchanged by failed runs, so each factor is relative to the original Ncol_sp
+        for factor in sorted({2, 5, 10, 20, max(20, 0.8/Ncol_tot)}):
+            if factor in tried:
+                continue
+            self._raster_print(f"Failed to add new species. Retrying with Ncol_sp x{factor:.3g}.")
+            if self.raise_Ncol_sp(by_factor=factor, expedite=True) == 0:
+                return 0
+        return 1
+
+
+    def _ramp_new_mfs(self, goal_mfs, Ncol_tots=(0.5, 1.5, 5.0)):
+        """
+        Ramps mass fractions from the current solution to goal_mfs (called by add_metals()). Tries a
+        direct jump, then 10% steps that are halved upon failure. If still stuck, repeats from the
+        last good solution with a higher total Ncol_sp.
+
+        Args:
+            goal_mfs (np.ndarray): Goal mass fraction of each species in windsoln.species_list.
+            Ncol_tots (tuple of float): Values of sum(Ncol_sp) to try, in units of 1e17 cm^-2. The
+                first is an arbitrary value that works well for ramping.
+
+        Returns:
+            int: 0 if successful, 1 if failed at every Ncol_tot.
+        """
+        ratio = goal_mfs/self.windsoln.atomic_masses
+        goal_nfs = ratio/sum(ratio)
+        # Chain species (e.g. Ne I + Ne II) share one element slot; summing all HX slots would
+        # double-count them and push H low, so normalize H over *unique* elements.
+        el = self.windsoln.element_list
+        unique_non_H_idx = [i for i, e in enumerate(el) if e != 'H' and el.index(e) == i]
+        full_delta = goal_mfs - self.windsoln.HX
+
+        for n, Ncol_tot in enumerate(Ncol_tots):
+            if n > 0:
+                self._normal_print(f"Mass fraction ramp is stuck. Retrying with higher total Ncol_sp = {Ncol_tot:.1f}e17 cm^-2.")
+            # Move on to a higher Ncol_sp quickly; only take very small steps at the last one
+            max_fails = 8 if n == len(Ncol_tots)-1 else 3
+            self.inputs.write_bcs(*self.windsoln.bcs_tuple[:-2],
+                                  Ncol_tot*goal_nfs,
+                                  self.windsoln.bcs_tuple[-1])
+            #Attempting to jump in 1 step to goal mass fractions (usually works)
+            self.inputs.write_physics_params(goal_mfs, *self.windsoln.physics_tuple[1:])
+            if self.run_wind(expedite=True,calc_postfacto=False) == 0:
+                return 0
+            self._normal_print("Failed to ramp mass fracs directly to goal. Taking 10% steps. ")
+            percent = 0.1
+            failed = 0
+            while np.max(np.abs((goal_mfs - self.windsoln.HX)/goal_mfs)) > 1e-4:
+                self._raster_print(f'Max. fractional difference from goal: {np.max(np.abs((goal_mfs - self.windsoln.HX)/goal_mfs)):.3f}')
+                # Clamp step so we never overshoot the goal.
+                remaining = goal_mfs - self.windsoln.HX
+                delta_mfs = percent*full_delta
+                delta_mfs = np.where(np.abs(delta_mfs) > np.abs(remaining), remaining, delta_mfs)
+                step_mfs = self.windsoln.HX + delta_mfs
+                step_mfs[0] = 1.0 - sum(step_mfs[unique_non_H_idx])
+                self.inputs.write_physics_params(step_mfs, *self.windsoln.physics_tuple[1:])
+                if self.run_wind(expedite=True,calc_postfacto=False) == 0:
+                    failed = 0
+                    continue
+                failed += 1
+                if failed > max_fails:
+                    break
+                percent /= 2
+                self._raster_print(f'   Fail {failed}: Trying smaller stepsize (x{percent:.3g})')
+            else:
+                return 0
+        # Leave the input files consistent with the last good solution
+        self.inputs.write_bcs(*self.windsoln.bcs_tuple)
+        self.inputs.write_physics_params(*self.windsoln.physics_tuple)
+        return 1
+
+
     def remove_metals(self, remove_species_list, run_wind=True):
         """
         Removes a metal from the list. Note: Helium will take a significant amount of time to remove, so it is advisable to ramp directly to your desired solution from an existing pure-H solution.
@@ -2814,6 +2852,8 @@ class wind_simulation:
                 self._normal_print(f"Successfully converged Rmax to {self.windsoln.Rmax:.6f} (Ncol also converged).")
             elif ncol == 3:
                 self._normal_print(f"Successfully converged Rmax to {self.windsoln.Rmax:.6f} (To preserve outward integration, Ncol was slightly increased => Mdot error < ~10%).")
+            else:
+                self._normal_print(f"Converged Rmax to {self.windsoln.Rmax:.6f}, but failed to converge Ncol_sp (converge_Ncol_sp returned {ncol}).")
         else:
             self._normal_print(f"Successfully converged Rmax to {self.windsoln.Rmax:.6f}. It is recommended to run converge_Ncol_sp(integrate_out=True) as Ncol will have updated.")
         self.windsoln.add_user_vars()
@@ -3470,7 +3510,7 @@ class wind_simulation:
         flags[4] = 1  # conduction
         self.inputs.write_flags(*flags,integrate_out=self.windsoln.flags_tuple[0])
         _m   = len(self.windsoln.soln['q'][self.windsoln.soln['q']<=1])
-        _rho = 10**np.floor(np.log10(self.windsoln.rho_rmin*0.01))
+        _rho = 10**np.floor(np.log10(self.windsoln.rho_rmin*0.1))
         self.inputs.write_solver_params(_m, itmax=10000, rhoscale=_rho)
         self._normal_print("Turned on conduction and set ITMAX=10000.\n(Expect longer runtimes. Not advised to ramp with conduction on.)\n Now running...")
         return self.run_wind()
@@ -3488,7 +3528,7 @@ class wind_simulation:
         flags[4] = 0  # conduction
         self.inputs.write_flags(*flags,integrate_out=self.windsoln.flags_tuple[0])
         _m   = len(self.windsoln.soln['q'][self.windsoln.soln['q']<=1])
-        _rho = 10**np.floor(np.log10(self.windsoln.rho_rmin*0.01))
+        _rho = 10**np.floor(np.log10(self.windsoln.rho_rmin*0.1))
         self.inputs.write_solver_params(_m, itmax=100, rhoscale=_rho)
         self._normal_print("Turned off conduction and reset ITMAX=100.\n Now running...")
         return self.run_wind()
@@ -3615,12 +3655,16 @@ class wind_simulation:
             self.inputs.write_bcs(*self.windsoln.bcs_tuple[:-2],
                      to_total*(self.windsoln.Ncol_sp/sum(self.windsoln.Ncol_sp)), 
                      self.windsoln.bcs_tuple[-1])
-            return self.run_wind(expedite=expedite)
         else:
             self.inputs.write_bcs(*self.windsoln.bcs_tuple[:-2],
                      by_factor*self.windsoln.Ncol_sp, 
                      self.windsoln.bcs_tuple[-1])
-            return self.run_wind(expedite=expedite)
+        result = self.run_wind(expedite=expedite)
+        if result not in (0, 4):
+            # Relaxation failed, so windsoln is unchanged. Restore its Ncol_sp in bcs.inp, otherwise
+            # the next run_wind() silently retries the boundary condition that just failed.
+            self.inputs.write_bcs(*self.windsoln.bcs_tuple)
+        return result
 
 
     def turn_off_tidal_grav(self):

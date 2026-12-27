@@ -282,7 +282,7 @@ class metal_class:
 
         # M is #define M g_m — a runtime global read from tech_params.inp at startup.
         # No defs.h rewrite or recompile needed; write_solver_params is sufficient.
-        new_RHOSCALE = 10**np.floor(np.log10(self.windsoln.rho_rmin * 0.01))
+        new_RHOSCALE = 10**np.floor(np.log10(self.windsoln.rho_rmin * 0.1)) # same as load_planet()
         _it = int(1e3) if self.windsoln.conduction == 1 else 100
         input_handler(workdir=self.workdir).write_solver_params(new_length, _it, new_RHOSCALE)
         return
